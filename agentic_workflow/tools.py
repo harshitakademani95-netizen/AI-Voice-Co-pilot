@@ -132,7 +132,11 @@ REPORT_GENERATOR_SPEC = ToolSpec(
     description="Accepts sample data or task-checker output and generates a simulated report (consequential).",
     input_requirements={
         "title": {"type": "string", "description": "Title of the report to generate"},
-        "sample_data": {"type": "object", "description": "Optional payload or task checker metrics to summarize"}
+        "sample_data": {
+            "type": "object",
+            "description": "Optional payload or task checker metrics to summarize",
+            "optional": True,
+        }
     },
     is_consequential=True,
     risk_level=RiskLevel.SENSITIVE,

@@ -15,7 +15,7 @@ import json
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import secrets
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from agentic_workflow import (
     ApprovalRequest,

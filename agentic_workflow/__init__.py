@@ -1,11 +1,16 @@
 """
 Agentic Workflow Engine Package (Workstream W4).
 
-Foundation of the agentic workflow engine:
+Week 1 — Foundation:
 - Typed workflow schemas (WorkflowPlan, WorkflowStep, ToolSpec, ApprovalRequest, WorkflowResult)
-- State machine with documented transitions
+- State machine with documented transitions (7 states)
 - Exactly two harmless mock tools (mock_task_checker, mock_report_generator)
 - Workflow executor with default-to-awaiting-approval safety gate
+
+Week 2 — Plan Validation, Approval Policy, Safe Executor:
+- PlanValidator with dependency, cycle, argument, and permission-scope checks
+- ApprovalManager with TTL expiry, audit log, rejection/approval lifecycle
+- SafeExecutor with timeouts, bounded retries (idempotent only), cancellation support
 """
 
 from agentic_workflow.schemas import (
@@ -35,6 +40,28 @@ from agentic_workflow.tools import (
     reset_mock_tools_state,
 )
 from agentic_workflow.executor import WorkflowExecutor
+from agentic_workflow.validator import (
+    PlanValidationError,
+    PlanValidator,
+    PermissionScopeError,
+    ToolArgumentError,
+    UnknownToolError,
+    validate_plan,
+)
+from agentic_workflow.approval_policy import (
+    ApprovalAuditEvent,
+    ApprovalAlreadyResolvedError,
+    ApprovalError,
+    ApprovalExpiredError,
+    ApprovalManager,
+    ApprovalNotFoundError,
+    ExecutionBlockedError,
+)
+from agentic_workflow.safe_executor import (
+    CancellationToken,
+    SafeExecutor,
+    StepExecutionRecord,
+)
 
 __all__ = [
     "WorkflowPlan",
@@ -58,4 +85,21 @@ __all__ = [
     "ToolExecutionError",
     "reset_mock_tools_state",
     "WorkflowExecutor",
+    # Week 2
+    "PlanValidationError",
+    "PlanValidator",
+    "PermissionScopeError",
+    "ToolArgumentError",
+    "UnknownToolError",
+    "validate_plan",
+    "ApprovalAuditEvent",
+    "ApprovalAlreadyResolvedError",
+    "ApprovalError",
+    "ApprovalExpiredError",
+    "ApprovalManager",
+    "ApprovalNotFoundError",
+    "ExecutionBlockedError",
+    "CancellationToken",
+    "SafeExecutor",
+    "StepExecutionRecord",
 ]
