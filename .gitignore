@@ -2,8 +2,7 @@
 __pycache__/
 *.py[cod]
 *$py.class
-
-# C extensions
+*.pyc
 *.so
 
 # Distribution / packaging
@@ -34,7 +33,18 @@ MANIFEST
 pip-log.txt
 pip-delete-this-directory.txt
 
-# Unit test / coverage reports
+# Virtual Environments
+.venv/
+venv/
+ENV/
+env/
+env.bak/
+venv.bak/
+.env
+.env.*
+.env.local
+
+# Unit test, coverage & type checking
 htmlcov/
 .tox/
 .nox/
@@ -48,24 +58,38 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 cover/
+.mypy_cache/
+.ruff_cache/
+.pyrefly/
 
-# Environments
-.env
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
+# Audio / Media Recordings (PR requirement: no secrets/recordings/personal data)
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.flac
+*.webm
+*.png
+*.jpg
+*.mp4
+recordings/
+audio_cache/
+screenshots/
 
-# IDE and editors
+# Logs
+*.log
+
+# Secrets and Configuration
+*.pem
+*.key
+*.token
+credentials.json
+
+# IDE & OS files
 .idea/
 .vscode/
 *.swp
 *.swo
 *~
-
-# OS generated files
 .DS_Store
 Thumbs.db
-
