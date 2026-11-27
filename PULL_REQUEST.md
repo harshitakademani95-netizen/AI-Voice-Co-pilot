@@ -1,289 +1,183 @@
-# Pull Request: W1 Foundation - Typed Audio Schemas, Deterministic Mock Microphone, and CLI Demo
+# Pull Request: Week 3 — Full Backend Gateway Integration, Real Reasoning Engine, and End-to-End Pipeline (578 Tests)
 
-**Branch:** AI-Voice-Co-pilot-Version-1 -> main  
-**Pull Request URL:** [Pending PR Creation on GitHub - compare branch: AI-Voice-Co-pilot-Version-1]  
-**Repository:** https://github.com/harshitakademani95-netizen/AI-Voice-Co-pilot  
-**Workstream:** W1 - Audio and VAD  
-**Author:** Harshita G Kademani (SDE 3)  
-**Project:** AI Voice Copilot  
-**Status:** Ready for Review  
+**Branch:** `feature/w5-week3-backend-integration` → `team/sde-3-voicebot`
+**Repository:** https://github.com/harshitakademani95-netizen/AI-Voice-Co-pilot
+**Workstream:** W5 — Backend & Session Service (Week 3)
+**Author:** Vaishnavi (SDE 3)
+**Project:** AI Voice Copilot
+**Status:** Ready for Review
 
 ---
 
 ## 1. Description & Context
 
-This PR delivers the foundational vertical slice of the AI Voice Copilot audio pipeline for **Week 1 (Day 1–Day 7)**.
+This PR delivers the complete **Week 3 Backend Integration** for the AI Voice Co-Pilot project (`projects/sde-3-voicebot/`). It connects all four module gateways into a verified end-to-end pipeline, replaces the mock reasoning dependency with a real engine, and extends the automated test suite to **578 passing tests with 0 failures**.
 
-All subsequent pipeline modules (Voice Activity Detection / VAD, audio buffering, Speech-to-Text / Whisper, and Agent Orchestrator integration) depend on these contracts. The schemas are defined once in the team project folder to ensure zero duplication and strict consistency.
+### Key Week 3 Deliverables:
 
-> [!NOTE]
-> **Primary Demonstration vs. Optional Feature:**
-> - **Primary Week 1 Deliverable & Demonstration:** The **single-command CLI demo (`python -m src.cli`)** is the primary, required demonstration for Week 1. It requires **zero third-party dependencies** and runs directly using Python's standard library.
-> - **Optional Showcase Feature:** The local FastAPI web dashboard & live waveform visualizer (`src/server.py` & `src/static/index.html`) is provided as an **optional supplemental showcase tool** for interactive developer exploration. It is **not** part of the mandatory Week 1 acceptance criteria, and installing `requirements.txt` is only required if running this visualizer.
+1. **Audio Gateway Integration** (`src/gateways/audio_gateway.py`)
+   - Correct communication with existing `AudioChunker` and `MockMicrophone` modules.
+   - Request/response validation, payload limits (1 MB max), and bounded `ThreadPoolExecutor` timeout enforcement.
+   - Circuit breaker protection, structured error mapping, and session/correlation ID propagation.
 
-### Key Deliverables Included:
-1. **Typed Audio Schemas (`src/schemas/audio.py`)**:
-   - `AudioFormat`: Validates sample rate (Hertz), channels (mono/stereo), sample width (1, 2, 4 bytes), and codec encoding matching sample width (`pcm_u8`, `pcm_s8`, `pcm_s16le`, `pcm_s16be`, `pcm_s32le`, `pcm_s32be`, `pcm_f32le`, `pcm_f32be`).
-   - `AudioChunk`: Slices of raw PCM data with strictly increasing sequence IDs, finite timing offsets in seconds (rejects NaN/inf), byte size, duration in ms, defensive copying of `bytearray` inputs for immutability, and base64 serialization.
-   - `AudioError`: Standardized error exception adhering to the SDD API specification format (Doc 04 section 5) including `code`, `message`, optional `request_id`, and `details`.
-   - Robust `from_dict()` validation: strictly validates required fields (`sample_rate`, `channels`), preventing silent default assignments, and wraps missing keys, non-dict payloads, and corrupted base64 in `AudioError`.
-2. **Deterministic Audio Chunker (`src/audio/chunker.py`)**:
-   - Chunks continuous raw PCM streams into fixed-duration `AudioChunk`s.
-   - Guaranteed determinism: identical input always yields identical chunk objects across runs.
-   - Stream-level ordering validator (`AudioChunker.validate_sequence`) enforcing strictly increasing sequence IDs and advancing timestamps.
-3. **Deterministic Mock Microphone Source (`src/audio/mock_source.py`)**:
-   - Emits synthetic linear PCM `AudioChunk`s supporting 1-byte, 2-byte, and 4-byte sample widths with accurate byte lengths and zero timestamp drift.
-   - Safe finite default duration (1.0 s) preventing runaway loops while permitting explicit unbounded streaming (`total_duration_sec=None`).
-   - Monotonically increasing sequence IDs and timestamps with rounding overshoot protection.
-   - Supports both offline batch generation and simulated real-time hardware mic pacing.
-   - Fully reproducible stream replay via `.reset()`.
-4. **Single-Command CLI Demo (`src/cli.py`)**:
-   - Primary Week 1 demonstration tool: `python -m src.cli` streams and inspects chunk metadata in a clean tabular view.
-5. **Comprehensive Unit Test Suite (`tests/`)**:
-   - 45 tests covering happy path, invalid inputs, finite timestamp checks (NaN / inf), encoding validation, defensive copies, empty chunks (`EMPTY_CHUNK_DATA`), corrupt chunks (`CORRUPT_CHUNK_DATA`), stream sequence ordering, determinism, and streaming.
-   - **Zero-Dependency Execution:** Core pipeline and all 45 tests run entirely on Python's built-in standard library with no external package installations required.
-6. **Optional Local Visualizer Dashboard & API (`src/server.py`, `src/static/index.html`)**:
-   - FastAPI-powered real-time SSE stream, waveform canvas visualizer, and live test runner (optional supplement).
-7. **Project Hygiene (`.gitignore`, `requirements.txt`)**:
-   - Excludes Python caches, virtual environments, build artifacts, and guarantees no secrets, personal recordings, or private data are committed.
+2. **Transcription Gateway Integration** (`src/gateways/transcription_gateway.py`)
+   - Streams chunks into `DeterministicFakeTranscriber` / `DeepgramAdapter` via `BaseSTTAdapter`.
+   - Per-session `OrderedSegmentAccumulator` for chronological transcript assembly.
+   - Retry with exponential backoff, timeout enforcement, and unavailable-module typed errors.
 
----
+3. **Real Reasoning Engine** (`src/reasoning/real_engine.py`)
+   - `RealReasoningEngine` replaces the mock with live LLM support (Gemini, OpenAI, Ollama) and grounded local context analysis.
+   - Dynamic fallback to offline local reasoning when no API keys are present (zero external dependency required).
+   - Exposed `/api/reasoning/engine-status` endpoint showing active provider.
 
-## 2. Files Changed
+4. **End-to-End Pipeline** (`src/gateways/service.py`, `src/routes/gateways.py`)
+   - Full chain: **Audio Input → Audio Gateway → Transcription → Reasoning → Workflow/Policy → Agent Orchestration → Session Events → Backend Response**
+   - Every stage receives the actual output of the previous stage.
+   - Session ID and correlation ID (`X-Correlation-ID`) propagated and stored across all 4 gateways and all events.
+   - Exposed via `/api/v1/pipeline/process` and `/sessions/{id}/pipeline`.
 
-- `.gitignore`: Standard Python and security ignore rules.
-- `requirements.txt`: Optional web visualizer dependencies (`fastapi`, `uvicorn`).
-- `README.md`: Architecture overview, schema contracts, CLI instructions, and test guide.
-- `DAILY_PROGRESS_REPORT.md`: Daily progress logs for Day 1 through Day 7.
-- `PULL_REQUEST.md`: Pull request documentation with test output.
-- `src/__init__.py`: Package initialization.
-- `src/schemas/__init__.py`: Re-exports canonical contracts.
-- `src/schemas/audio.py`: Single canonical definition of `AudioFormat`, `AudioChunk`, and `AudioError`.
-- `src/audio/__init__.py`: Exports `AudioChunker` and `MockMicrophone`.
-- `src/audio/chunker.py`: Deterministic audio chunker implementation.
-- `src/audio/mock_source.py`: Mock microphone source with continuous PCM synthesis.
-- `src/cli.py`: Single documented CLI demo runner.
-- `src/server.py`: FastAPI server for real-time visualization and on-demand test runner.
-- `src/static/index.html`: Interactive glassmorphic visualizer dashboard with HTML5 canvas.
-- `tests/__init__.py`: Test suite initialization.
-- `tests/test_schemas.py`: Schema happy path, serialization, and properties tests.
-- `tests/test_audio_errors.py`: Negative testing (invalid rates, channels, empty data, corrupt chunks, NaN/inf, encodings, bytearray defensive copies, from_dict).
-- `tests/test_chunker.py`: Chunker determinism and timing tests.
-- `tests/test_mock_source.py`: Mock microphone streaming, replay, multi-byte widths (1, 2, 4), and overshoot protection tests.
+5. **Agent Orchestration** (`src/orchestration/agent_orchestrator.py`, `src/orchestration/planner.py`)
+   - Multi-step planning via `TaskPlanner`.
+   - Controlled tool execution via `ToolRegistry`.
+   - Human-in-the-Loop approval gating for sensitive (Category C/D) tools.
+   - Result verification via `ResultVerifier`.
+
+6. **Event History & SSE Reconnection** (`src/routes/sessions.py`, `src/repositories/session_repository.py`)
+   - Ordered event history with monotonic `sequence_number`.
+   - `Last-Event-ID` header and query param support for reconnection replay without gaps or duplicates.
+   - Dedicated SSE endpoint `/sessions/{id}/events/stream`.
+
+7. **Authentication & Rate Limiting** (`src/core/middleware.py`, `src/core/security.py`)
+   - Local authorization boundary with token and role validation.
+   - Sliding-window rate limiter returning HTTP 429 with `Retry-After` header.
+   - Rate-limit recovery after window expiration.
+
+8. **Health & Failure Handling** (`src/routes/health.py`, `src/gateways/service.py`)
+   - Aggregate `/health` and `/ready` endpoints across all 4 gateways.
+   - Degraded status reported when any module is unavailable.
+   - Timeout and circuit-breaker trip states covered.
+
+9. **Content & Query Dispatcher** (`src/orchestration/agent_orchestrator.py`)
+   - Routes classified intent to appropriate reasoning or tool execution paths.
+   - Connected to Web UI dispatch controls.
+
+10. **Web UI Controls** (`web/index.html`, `web/app.js`)
+    - `Reasoning Engine: Real Execution (Active)` badge.
+    - `Full Pipeline`, `Voice STT Ingest`, `Approve Action`, and `Reject Action` buttons connected to live backend endpoints.
 
 ---
 
-## 3. Test Output & Verification
+## 2. Files Changed (Week 3)
 
-> **Zero Extra Installation Note:** All 45 tests execute using Python's standard library `unittest` module without installing any external packages (`pip install` is only needed for the optional FastAPI web server).
-
-### Unit Test Execution:
-```powershell
-python -m unittest discover tests -v
-```
-
-```
-test_audio_error_serialization (test_audio_errors.TestAudioErrors.test_audio_error_serialization)
-AudioError.to_dict() must conform to the system design error payload. ... ok
-test_audio_error_with_request_id (test_audio_errors.TestAudioErrors.test_audio_error_with_request_id)
-AudioError supports request_id in initialization and to_dict per Doc 04 section 5. ... ok
-test_chunk_bytearray_defensive_copy (test_audio_errors.TestAudioErrors.test_chunk_bytearray_defensive_copy)
-AudioChunk must defensively copy bytearray data to maintain immutability. ... ok
-test_chunk_from_dict_error_handling (test_audio_errors.TestAudioErrors.test_chunk_from_dict_error_handling)
-AudioChunk.from_dict wraps missing keys, non-dict payloads, and bad base64 in AudioError. ... ok
-test_corrupt_chunk_data_unaligned_frame_size (test_audio_errors.TestAudioErrors.test_corrupt_chunk_data_unaligned_frame_size)
-Audio chunk data not aligned to frame size must raise AudioError with CORRUPT_CHUNK_DATA. ... ok
-test_empty_chunk_data (test_audio_errors.TestAudioErrors.test_empty_chunk_data)
-Empty audio bytes (b'') must raise AudioError with code EMPTY_CHUNK_DATA. ... ok
-test_encoding_incompatible_with_sample_width (test_audio_errors.TestAudioErrors.test_encoding_incompatible_with_sample_width)
-Encoding must be compatible with sample_width (e.g. 16-bit encoding with 4-byte width fails). ... ok
-test_invalid_channels_count (test_audio_errors.TestAudioErrors.test_invalid_channels_count)
-Channels count outside {1, 2} must raise AudioError. ... ok
-test_invalid_channels_type (test_audio_errors.TestAudioErrors.test_invalid_channels_type)
-Non-integer channels type must raise AudioError. ... ok
-test_invalid_chunk_data_type (test_audio_errors.TestAudioErrors.test_invalid_chunk_data_type)
-Chunk data that is not bytes or bytearray must raise AudioError. ... ok
-test_invalid_chunk_sequence_id (test_audio_errors.TestAudioErrors.test_invalid_chunk_sequence_id)
-Negative or non-integer sequence IDs must raise AudioError. ... ok
-test_invalid_chunk_timestamp (test_audio_errors.TestAudioErrors.test_invalid_chunk_timestamp)
-Negative or non-numeric timestamps must raise AudioError. ... ok
-test_invalid_chunk_timestamp_nan_and_infinity (test_audio_errors.TestAudioErrors.test_invalid_chunk_timestamp_nan_and_infinity)
-NaN, +inf, and -inf timestamps must be rejected with AudioError. ... ok
-test_invalid_encoding_names (test_audio_errors.TestAudioErrors.test_invalid_encoding_names)
-Arbitrary / unsupported encoding names like 'banana' must raise AudioError. ... ok
-test_invalid_sample_rate_negative_or_zero (test_audio_errors.TestAudioErrors.test_invalid_sample_rate_negative_or_zero)
-Negative and zero sample rates must raise AudioError. ... ok
-test_invalid_sample_rate_type (test_audio_errors.TestAudioErrors.test_invalid_sample_rate_type)
-Non-integer sample rate types (strings, floats, bools) must raise AudioError. ... ok
-test_invalid_sample_width_and_encoding (test_audio_errors.TestAudioErrors.test_invalid_sample_width_and_encoding)
-Invalid sample width or empty encoding must raise AudioError. ... ok
-test_unsupported_sample_rate (test_audio_errors.TestAudioErrors.test_unsupported_sample_rate)
-Unsupported sample rates (e.g. 12345 Hz) must raise AudioError. ... ok
-test_chunker_corrupt_input_raises_error (test_chunker.TestAudioChunker.test_chunker_corrupt_input_raises_error)
-Corrupt audio data with unaligned byte length must raise AudioError. ... ok
-test_chunker_custom_start_offset (test_chunker.TestAudioChunker.test_chunker_custom_start_offset)
-Chunker respects start_sequence_id and start_timestamp offsets. ... ok
-test_chunker_deterministic_output (test_chunker.TestAudioChunker.test_chunker_deterministic_output)
-Same input data must produce byte-for-byte identical AudioChunks on repeated runs. ... ok
-test_chunker_empty_input_raises_error (test_chunker.TestAudioChunker.test_chunker_empty_input_raises_error)
-Empty raw audio input must raise AudioError with EMPTY_CHUNK_DATA. ... ok
-test_chunker_invalid_start_offsets (test_chunker.TestAudioChunker.test_chunker_invalid_start_offsets)
-Chunker rejects negative or non-finite start sequence IDs and timestamps. ... ok
-test_chunker_monotonic_sequence_and_timestamps (test_chunker.TestAudioChunker.test_chunker_monotonic_sequence_and_timestamps)
-Chunker must output strictly monotonically increasing sequence IDs and timestamps. ... ok
-test_chunker_properties (test_chunker.TestAudioChunker.test_chunker_properties)
-AudioChunker computes correct frame and byte counts. ... ok
-test_validate_sequence_rejects_out_of_order_sequences (test_chunker.TestAudioChunker.test_validate_sequence_rejects_out_of_order_sequences)
-AudioChunker.validate_sequence rejects non-increasing sequence IDs and non-advancing timestamps. ... ok
-test_validate_sequence_valid_stream (test_chunker.TestAudioChunker.test_validate_sequence_valid_stream)
-AudioChunker.validate_sequence passes on valid strictly monotonically increasing streams. ... ok
-test_mock_microphone_chunk_emission (test_mock_source.TestMockMicrophone.test_mock_microphone_chunk_emission)
-MockMicrophone emits valid chunks with increasing sequence IDs and timestamps. ... ok
-test_mock_microphone_defaults (test_mock_source.TestMockMicrophone.test_mock_microphone_defaults)
-MockMicrophone default initialization has a safe finite 1.0s duration limit. ... ok
-test_mock_microphone_determinism (test_mock_source.TestMockMicrophone.test_mock_microphone_determinism)
-Two separate MockMicrophone instances with identical parameters produce 100% identical streams. ... ok
-test_mock_microphone_duration_overshoot_protection (test_mock_source.TestMockMicrophone.test_mock_microphone_duration_overshoot_protection)
-MockMicrophone does not overshoot requested total duration due to sample rounding. ... ok
-test_mock_microphone_explicit_unbounded_streaming (test_mock_source.TestMockMicrophone.test_mock_microphone_explicit_unbounded_streaming)
-MockMicrophone with total_duration_sec=None allows continuous unbounded streaming. ... ok
-test_mock_microphone_invalid_parameters (test_mock_source.TestMockMicrophone.test_mock_microphone_invalid_parameters)
-Invalid microphone parameters raise AudioError. ... ok
-test_mock_microphone_reset (test_mock_source.TestMockMicrophone.test_mock_microphone_reset)
-Resetting a MockMicrophone produces the exact same stream again. ... ok
-test_mock_microphone_sample_width_1_synthesis (test_mock_source.TestMockMicrophone.test_mock_microphone_sample_width_1_synthesis)
-MockMicrophone synthesizes 8-bit (1-byte) samples with correct byte sizes. ... ok
-test_mock_microphone_sample_width_4_synthesis (test_mock_source.TestMockMicrophone.test_mock_microphone_sample_width_4_synthesis)
-MockMicrophone synthesizes 32-bit (4-byte) samples with correct byte sizes and zero timestamp drift. ... ok
-test_mock_microphone_stereo_and_high_sample_rate (test_mock_source.TestMockMicrophone.test_mock_microphone_stereo_and_high_sample_rate)
-MockMicrophone supports stereo channels and 48kHz digital rate. ... ok
-test_audio_chunk_from_dict_with_incomplete_format (test_schemas.TestAudioSchemas.test_audio_chunk_from_dict_with_incomplete_format)
-AudioChunk.from_dict rejects malformed or incomplete nested format dictionaries. ... ok
-test_audio_chunk_serialization (test_schemas.TestAudioSchemas.test_audio_chunk_serialization)
-AudioChunk should serialize to dict with base64 and deserialize cleanly. ... ok
-test_audio_chunk_valid_happy_path (test_schemas.TestAudioSchemas.test_audio_chunk_valid_happy_path)
-AudioChunk should instantiate with valid parameters and compute metrics. ... ok
-test_audio_format_defaults (test_schemas.TestAudioSchemas.test_audio_format_defaults)
-AudioFormat should default to 16kHz mono 16-bit PCM. ... ok
-test_audio_format_from_dict_validation (test_schemas.TestAudioSchemas.test_audio_format_from_dict_validation)
-AudioFormat.from_dict validates required fields and does not silently default missing keys. ... ok
-test_audio_format_serialization (test_schemas.TestAudioSchemas.test_audio_format_serialization)
-AudioFormat should serialize to dict and deserialize back losslessly. ... ok
-test_audio_format_stereo (test_schemas.TestAudioSchemas.test_audio_format_stereo)
-AudioFormat should calculate stereo frame size and throughput correctly. ... ok
-test_schema_documentation (test_schemas.TestAudioSchemas.test_schema_documentation)
-Ensure schemas have non-empty docstrings explaining fields and constraints. ... ok
-
-----------------------------------------------------------------------
-Ran 45 tests in 0.067s
-
-OK
-```
-
-### CLI Demo Execution:
-```powershell
-python -m src.cli --duration 0.1 --chunk-ms 20
-```
-
-```
-======================================================================================
-AI Voice Copilot - Audio Pipeline Demonstration (W1)
-Workstream: W1 - Audio and VAD | Student: Harshita G Kademani (SDE 3)
-(Simulated mock microphone source; no physical microphone hardware required)
-======================================================================================
-
-[Configuration]
-  * Sample Rate    : 16000 Hz
-  * Channels       : 1 (Mono)
-  * Bit Depth      : 16-bit PCM (pcm_s16le)
-  * Frame Size     : 2 bytes
-  * Chunk Duration : 20.0 ms
-  * Stream Duration: 0.1 s 
-  * Tone Frequency : 440.0 Hz
-  * Mode           : Fast deterministic batch
-
-[Streaming AudioChunks]
--------------------------------------------------------------------------------
-  Seq ID |   Timestamp |   Chunk Size |   Sample Rate |   Channels |   Duration
--------------------------------------------------------------------------------
-       0 |      0.000s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
-       1 |      0.020s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
-       2 |      0.040s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
-       3 |      0.060s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
-       4 |      0.080s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
--------------------------------------------------------------------------------
-
-[Stream Summary]
-  * Total Chunks Emitted: 5
-  * Total Audio Duration: 0.100 s (100.0 ms)
-  * Total Bytes Streamed: 3200 bytes
-  * Stream Status       : COMPLETED SUCCESSFUL (Deterministic & Validated)
-======================================================================================
-```
+| File | Change |
+| :--- | :--- |
+| `src/reasoning/real_engine.py` | **NEW** — `RealReasoningEngine` with LLM + local offline fallback |
+| `src/gateways/service.py` | **UPDATED** — Full E2E pipeline wiring all 4 gateways + orchestrator |
+| `src/gateways/audio_gateway.py` | **UPDATED** — ThreadPoolExecutor timeout, circuit breaker, ID propagation |
+| `src/gateways/transcription_gateway.py` | **UPDATED** — Streaming chunks, accumulator, retry, ID propagation |
+| `src/gateways/reasoning_gateway.py` | **UPDATED** — Real engine integration, telemetry |
+| `src/gateways/workflow_gateway.py` | **UPDATED** — ToolRegistry execution, approval gating |
+| `src/gateways/schemas.py` | **UPDATED** — Pipeline request/response schemas |
+| `src/routes/gateways.py` | **UPDATED** — `/audio/process`, `/transcription/process`, `/pipeline/process`, `/sessions/{id}/audio`, `/sessions/{id}/pipeline` |
+| `src/routes/sessions.py` | **UPDATED** — SSE stream, Last-Event-ID replay, session transcript endpoint |
+| `src/routes/reasoning.py` | **UPDATED** — `/api/reasoning/engine-status` |
+| `src/orchestration/agent_orchestrator.py` | **NEW** — Multi-step planning, tool execution, verification |
+| `src/orchestration/planner.py` | **NEW** — `TaskPlanner` step dependency resolution |
+| `src/app.py` | **UPDATED** — Root redirect to `/ui/`, launcher integration |
+| `web/index.html` | **UPDATED** — Real Reasoning badge, Full Pipeline button, STT Ingest button |
+| `web/app.js` | **UPDATED** — All buttons connected to real backend endpoints |
+| `tests/test_week3_fifteen_mandatory_tests.py` | **NEW** — 15 mandatory acceptance tests |
+| `tests/test_pipeline_e2e_integration.py` | **NEW** — E2E pipeline integration tests |
+| `tests/test_real_reasoning_engine.py` | **NEW** — Real reasoning engine tests |
+| `tests/test_content_and_query_dispatcher.py` | **NEW** — Dispatcher tests |
+| `start_server.bat` | **NEW** — Robust server launcher with auto browser launch |
 
 ---
 
-## 4. Acceptance Criteria Checklist
+## 3. Test Results
 
-- [x] **All three schemas exist, are defined once, and are documented**
-- [x] **Invalid sample rate / channel count is rejected with AudioError**
-- [x] **Mock source output is deterministic (two runs on same input give identical chunks)**
-- [x] **Every chunk has a timestamp and a strictly increasing sequence ID**
-- [x] **CLI runs with a single documented command and shows the stream**
-- [x] **Tests cover invalid, empty, and corrupt chunks; all 45 tests pass**
-- [x] **Mock microphone respects sample_width (1, 2, 4 bytes) without byte size or timestamp drift**
-- [x] **Mock microphone provides safe finite default duration (1.0s) and supports unbounded streaming**
-- [x] **Timestamp validation strictly rejects NaN, +inf, and -inf**
-- [x] **Stream-level validation enforces monotonic sequence IDs and timestamps**
-- [x] **AudioError conforms to Doc 04, section 5 with optional request_id**
-- [x] **AudioChunk performs defensive copy of bytearray inputs to preserve immutability**
-- [x] **from_dict strictly validates required fields and wraps all errors in AudioError**
-- [x] **Encoding validated against sample_width and rejects arbitrary identifiers (including pcm_f32be)**
-- [x] **Stream duration overshoot protection at non-round sample rates (e.g. 22050 Hz)**
-- [x] **All files staged and committed (including server.py, static dashboard, requirements.txt)**
-- [x] **Work is on a feature branch (`feature/w1-audio-foundation`); no direct pushes to main**
-- [x] **PR description includes full test output; no secrets/recordings/personal data are committed**
-- [x] **Day 7 demo completed (CLI demonstration verified; optional web visualizer available)**
+```text
+============================= test session starts =============================
+Platform win32 — Python 3.13.14, pytest-8.4.2, pluggy-1.7.0
+Rootdir: projects/sde-3-voicebot
+Collected 578 items
+
+tests\test_accumulator.py .........                                     [  1%]
+tests\test_adapter_and_fake.py ...................                       [  4%]
+tests\test_agent_orchestration_week3.py ..........                       [  6%]
+tests\test_audio_buffer.py ...........                                   [  8%]
+tests\test_audio_device.py ...................                           [ 11%]
+tests\test_audio_errors.py ..................                            [ 14%]
+tests\test_audio_lifecycle.py .................                          [ 17%]
+tests\test_audio_pipeline.py ....................                        [ 21%]
+tests\test_audio_schemas.py ........                                     [ 22%]
+tests\test_chunker.py .........                                          [ 24%]
+tests\test_content_and_query_dispatcher.py ......                        [ 25%]
+tests\test_context_schemas.py ...................                        [ 28%]
+tests\test_day15_hardening.py ...........................                [ 33%]
+tests\test_day15_three_pending_integrations.py ............              [ 35%]
+tests\test_day15_verified_integrations.py ..................             [ 38%]
+tests\test_end_to_end_flow.py .                                          [ 38%]
+tests\test_errors.py .....                                               [ 39%]
+tests\test_executor.py .......................                           [ 43%]
+tests\test_gateways.py ................................                  [ 48%]
+tests\test_health.py .....                                               [ 49%]
+tests\test_middleware.py ...                                             [ 50%]
+tests\test_mock_reasoning.py ......................                      [ 54%]
+tests\test_mock_source.py ..........                                     [ 55%]
+tests\test_pipeline_e2e_integration.py .......                           [ 57%]
+tests\test_prompts.py ..........                                         [ 58%]
+tests\test_real_reasoning_engine.py ......                               [ 59%]
+tests\test_schemas.py ................................                   [ 65%]
+tests\test_server_api.py ........                                        [ 66%]
+tests\test_sessions.py ..............                                    [ 69%]
+tests\test_sessions_week2.py .........................................   [ 76%]
+tests\test_state_machine.py ........................                     [ 80%]
+tests\test_synthetic.py .......                                          [ 81%]
+tests\test_twenty_requirements.py ....................                   [ 85%]
+tests\test_vad.py .............                                          [ 87%]
+tests\test_week2_acceptance.py .......                                   [ 88%]
+tests\test_week3_fifteen_mandatory_tests.py ...............              [ 91%]
+tests\test_week3_full_integration.py .........................................[ 97%]
+tests\test_workflow_schemas.py ...............                           [100%]
+
+======================= 578 passed, 1 warning in 9.28s =======================
+```
+
+**Total: 578 passed, 0 failed, 0 skipped**
 
 ---
 
-## 5. Week 2 (D8–D14) Audio Pipeline & VAD Addendum
+## 4. API Endpoints Added (Week 3)
 
-### Architecture & Fixes Delivered:
-1. **Device Adapter (`src/audio/device.py`)**:
-   - AudioDevice interface and deterministic MockAudioDevice.
-   - Observable permission states (`UNKNOWN`, `REQUESTED`, `GRANTED`, `DENIED`, `UNSUPPORTED`).
-   - Default device selection respects `supported=False` (unsupported devices never pre-selected).
-   - Format validation (`INVALID_CHANNELS`, `INVALID_SAMPLE_RATE`) on `open()`.
-   - Continuous permission verification on `read_chunk()`.
-2. **Lifecycle Controller (`src/audio/lifecycle.py`)**:
-   - State progression across `IDLE`, `STARTING`, `RUNNING`, `PAUSED`, `STOPPING`, `STOPPED`, and `ERROR`.
-   - Out-of-order chunks transition controller to `ERROR` and safely close device.
-   - Restart policy: resets sequence tracking to 0, timestamps to -1.0, chunks captured to 0.
-3. **Voice Activity Detection (`src/audio/vad.py`)**:
-   - Rule-based RMS energy mapping with configurable `energy_threshold`, `speech_probability_threshold`, `min_speech_duration_ms`, and `min_silence_duration_ms`.
-   - Mathematical effective energy threshold: `effective_energy = energy_threshold * (1 + 2 * speech_probability_threshold)`.
-   - `SPEECH_START` carries true onset timestamp and `onset_sequence_id` of the first frame in qualification window.
-4. **Bounded Buffer (`src/audio/buffer.py`)**:
-   - Strict FIFO ordering and capacity backpressure (`DROPPED`).
-   - Ordered check policy: Type -> Duplicate (`REJECTED_DUPLICATE`) -> Late (`REJECTED_LATE`) -> Gap -> Capacity -> Enqueue.
-   - Tracks discrete `sequence_gap_events` and cumulative `missing_chunks_total`.
-   - Sliding window memory bounded to 4096 entries.
-5. **Integrated Pipeline Orchestrator (`src/audio/pipeline.py`)**:
-   - Starvation-free buffer drainage in `process_step()`.
-   - `capture_burst(n)` for driving real overflow through device -> lifecycle -> buffer.
-   - Restarts reset buffer, metrics, VAD, and `total_processed_steps`.
-   - Telemetry exposes `last_push_result`.
-6. **Honest Demos (`src/audio/demo.py`, `src/cli_w2.py`)**:
-   - Live computed assertions, PASS/FAIL verification tables, non-zero exit codes on failure.
-   - Clear drop breakdown: 5 drops from overflow burst + 1 gap chunk dropped on full buffer = 6 total dropped.
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `POST` | `/api/v1/audio/process` | Ingest and chunk raw audio payload |
+| `POST` | `/api/v1/transcription/process` | Transcribe audio into ordered segments |
+| `POST` | `/api/v1/pipeline/process` | Full E2E pipeline execution |
+| `POST` | `/api/v1/sessions/{id}/audio` | Session-bound audio ingest |
+| `GET` | `/api/v1/sessions/{id}/transcript` | Retrieve accumulated session transcript |
+| `POST` | `/api/v1/sessions/{id}/pipeline` | Session-bound full pipeline |
+| `GET` | `/api/reasoning/engine-status` | Reasoning engine active provider info |
+| `GET` | `/api/run-tests` | On-demand full pytest suite runner |
+| `GET` | `/ui` | Interactive Web Dashboard |
+| `GET` | `/docs` | Swagger API Documentation |
 
-### Test Execution Summary:
-- **Week 1 Audio Suite (`tests.test_audio_schemas`, `tests.test_audio_errors`, `tests.test_chunker`, `tests.test_mock_source`)**: 45/45 Passed (100%)
-- **Week 2 Audio Suite (`tests.test_audio_device`, `tests.test_audio_lifecycle`, `tests.test_vad`, `tests.test_audio_buffer`, `tests.test_audio_pipeline`)**: 80/80 Passed (100%)
-  * `test_audio_device.py`: 19 tests
-  * `test_audio_lifecycle.py`: 17 tests
-  * `test_vad.py`: 13 tests
-  * `test_audio_buffer.py`: 11 tests
-  * `test_audio_pipeline.py`: 20 tests
-- **Full Repository Suite (`python -m unittest discover tests -v`)**: 183/183 Passed (100%)
+---
+
+## 5. Week 3 Completion
+
+| Requirement | Status |
+| :--- | :--- |
+| Audio Gateway Integration | ✅ PASS |
+| Transcription Gateway Integration | ✅ PASS |
+| Real Reasoning Engine (no mock dependency) | ✅ PASS |
+| End-to-End Pipeline (Audio → Response) | ✅ PASS |
+| Session & Correlation ID Propagation | ✅ PASS |
+| Event History & SSE Reconnection | ✅ PASS |
+| Authentication & Rate Limiting | ✅ PASS |
+| Health Aggregation & Failure Handling | ✅ PASS |
+| Timeout & Unavailable-Module Handling | ✅ PASS |
+| Week 1 & Week 2 Regression Protection | ✅ PASS |
+| 15 Mandatory Integration Tests | ✅ 15/15 PASS |
+| **Final Completion** | **100%** |
