@@ -20,11 +20,13 @@ import html
 import re
 from typing import Any, Dict, List, Optional
 from src.context.schemas import ContextItem
+from src.core.security import redact_sensitive_text
 
 
 def _sanitize_untrusted(text: Any) -> str:
     """
-    Sanitize untrusted external text to prevent XML boundary escape injection.
+    Sanitize untrusted external text to prevent XML boundary escape injection
+    and redact sensitive PII, credentials, tokens, and secrets.
     Escapes &, <, >, ", and ' using html.escape with quote=True.
     Neutralizes section headers, code fences, fullwidth/homoglyph brackets,
     zero-width characters, and fake role markers so the rendered
@@ -34,6 +36,9 @@ def _sanitize_untrusted(text: Any) -> str:
         return ""
     if not isinstance(text, str):
         text = str(text)
+
+    # 0. Redact sensitive PII, tokens, and credentials
+    text = redact_sensitive_text(text)
 
     # 1. Strip zero-width and invisible characters
     cleaned = re.sub(r"[\u200b\u200c\u200d\ufeff\u2060\u00ad]", "", text)
@@ -115,7 +120,9 @@ class PromptTemplate:
                 prompt_parts.append(f"    <content>\n{safe_content}\n    </content>")
                 if item.metadata:
                     safe_meta = []
+                    # pyrefly: ignore[unnecessary-type-conversion]
                     for k, v in sorted(item.metadata.items(), key=lambda x: str(x[0])):
+                        # pyrefly: ignore[unnecessary-type-conversion]
                         safe_k = _sanitize_untrusted(str(k))
                         safe_v = _sanitize_untrusted(str(v))
                         safe_meta.append(f'{safe_k}="{safe_v}"')

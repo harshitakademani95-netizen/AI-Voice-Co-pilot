@@ -1054,6 +1054,7 @@ Week 3 completes the W3 Context & Reasoning Engine milestone, integrating source
 | `tests/test_no_evidence_responses.py` | Tests for honest uncertainty wording on empty, irrelevant, or partial evidence, citing only supported sources (4 tests). |
 | `tests/test_workflow_handoff.py` | Acceptance tests for `WorkflowProposal` construction, DAG validation, risk mapping, single-use approvals, and rejection of dangerous actions (14 tests). |
 | `tests/test_final_integration.py` | Full end-to-end pipeline integration scenarios across voice, screen, reasoning, handoff, and approval gating (8 tests). |
+| `tests/test_week3_gaps.py` | Dedicated acceptance & security test suite for Week 3 integration gap verifications (6 tests). |
 | `tests/test_demo_week3.py` | Integrity and byte-for-byte stdout determinism tests for `demo_week3.py` (2 tests). |
 
 ### Risk Mapping: W3 Context & Reasoning to W4 Workflow Engine
@@ -1086,14 +1087,14 @@ Week 3 completes the W3 Context & Reasoning Engine milestone, integrating source
 # Run the 8-phase Week 3 demonstration (100% offline & deterministic)
 python demo_week3.py
 
-# Run all 301 dedicated W3 acceptance unit tests
+# Run all 311 dedicated W3 acceptance unit tests
 python run_tests.py --w3-only
 ```
 
 ### W3 Week 3 Test Suite Verification (Real Test Counts)
 - **Step 0 Audit Baseline**: 279 passed, 0 failures, 0 errors (across 15 test suites).
-- **Final Integration & Hardened Acceptance Suite**: **301 passed, 0 failures, 0 errors** (across 18 test suites).
-- **Status**: `ALL TESTS PASSED [OK]` (in ~0.4s).
+- **Final Integration & Hardened Acceptance Suite**: **311 passed, 0 failures, 0 errors** (across 19 test suites).
+- **Status**: `ALL TESTS PASSED [OK]` (in ~0.5s).
 
 ### Honest Architectural Boundaries & Limitations
 - **Mock Reasoning Engine**: Uses deterministic keyword-based heuristics, regex classifiers, and deterministic hashing for latency simulation. It is not a live cloud or local neural LLM.

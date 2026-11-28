@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 from agentic_workflow import (
     ApprovalRequest,
     ApprovalStatus,
+    InvalidPlanError,
     InvalidStateTransitionError,
     RiskLevel,
     StepStatus,
@@ -48,7 +49,7 @@ from src.context.schemas import ContextItem, ContextType, ReasoningRequest, Reas
 from src.prompts.versioned_prompts import DEFAULT_REGISTRY, build_versioned_prompt
 from src.reasoning.llm_client import LLMClientAdapter, MockLLMClient
 from src.reasoning.mock_engine import MockReasoningEngine
-from src.reasoning.workflow_handoff import build_workflow_proposal, validate_proposal
+from src.reasoning.workflow_handoff import ProposalStatus, build_workflow_proposal, validate_proposal
 from pydantic import ValidationError
 import mimetypes
 
@@ -604,7 +605,13 @@ class WorkflowHTTPHandler(BaseHTTPRequestHandler):
                     session_id=data.get("session_id", "web-session"),
                     registry=registry,
                 )
-                validate_proposal(proposal, registry=registry)
+                try:
+                    validate_proposal(proposal, registry=registry)
+                except InvalidPlanError as e:
+                    proposal.status = ProposalStatus.REJECTED
+                    if not proposal.rejection_reason:
+                        proposal.rejection_reason = str(e)
+                    proposal.plan = None
                 out["workflow_proposal"] = proposal.model_dump(mode="json")
             else:
                 out["workflow_proposal"] = None

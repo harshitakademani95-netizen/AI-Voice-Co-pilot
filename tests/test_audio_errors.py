@@ -193,6 +193,7 @@ class TestAudioErrors(unittest.TestCase):
     def test_chunk_bytearray_defensive_copy(self):
         """AudioChunk must defensively copy bytearray data to maintain immutability."""
         buf = bytearray(b"\x01\x02\x03\x04")
+        # pyrefly: ignore[bad-argument-type]
         chunk = AudioChunk(sequence_id=0, timestamp=0.0, data=buf)
         self.assertIsInstance(chunk.data, bytes)
         self.assertEqual(chunk.data, b"\x01\x02\x03\x04")

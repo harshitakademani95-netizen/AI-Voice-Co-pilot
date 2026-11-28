@@ -30,8 +30,11 @@ def create_app() -> FastAPI:
     app.add_middleware(RequestCorrelationMiddleware)
 
     # 2. Register exception handlers for typed error envelopes
+    # pyrefly: ignore[bad-argument-type]
     app.add_exception_handler(AppError, app_error_handler)
+    # pyrefly: ignore[bad-argument-type]
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+    # pyrefly: ignore[bad-argument-type]
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(Exception, handle_unhandled_exception)
 

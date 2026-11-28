@@ -80,6 +80,16 @@ class TestServerAPIValidation(unittest.TestCase):
         self.assertEqual(code, 415)
         self.assertIn("application/json", str(data))
 
+    def test_missing_content_type_header_returns_415(self) -> None:
+        """Endpoints must reject requests missing Content-Type header with HTTP 415."""
+        code, data = self._call_post("/api/reason", {}, b'{"user_query": "test"}')
+        self.assertEqual(code, 415)
+        self.assertIn("application/json", str(data))
+
+        code, data = self._call_post("/api/preview", {}, b'{"user_query": "test"}')
+        self.assertEqual(code, 415)
+        self.assertIn("application/json", str(data))
+
     def test_invalid_user_query_returns_400(self) -> None:
         """Non-string or empty queries must be rejected with HTTP 400."""
         json_headers = {"Content-Type": "application/json"}
@@ -126,6 +136,75 @@ class TestServerAPIValidation(unittest.TestCase):
         self.assertIn("workflow_proposal", data)
         self.assertIsNotNone(data["workflow_proposal"])
         self.assertEqual(data["workflow_proposal"]["status"], "validated")
+
+    def test_api_reason_uses_adapter_without_execution(self) -> None:
+        """
+        Verify /api/reason uses LLMClientAdapter(MockLLMClient), returns status & sources,
+        constructs a validated proposal when action_required is true, and NEVER executes tools.
+        """
+        from agentic_workflow.tools import _MOCK_GENERATED_REPORTS, reset_mock_tools_state
+        reset_mock_tools_state()
+
+        json_headers = {"Content-Type": "application/json"}
+        code, data = self._call_post("/api/reason", json_headers, {
+            "user_query": "generate report for Q1 audit",
+            "scenario": "error",
+        })
+        self.assertEqual(code, 200)
+        self.assertEqual(data["status"], "success")
+        self.assertTrue(len(data["sources"]) > 0)
+        self.assertTrue(data.get("action_required"))
+        self.assertIsNotNone(data.get("workflow_proposal"))
+        proposal = data["workflow_proposal"]
+        self.assertEqual(proposal["status"], "validated")
+        self.assertEqual(proposal["plan"]["steps"][0]["tool_name"], "mock_report_generator")
+        self.assertTrue(proposal["requires_approval"])
+
+        # Tool execution must NOT occur inside /api/reason
+        self.assertEqual(len(_MOCK_GENERATED_REPORTS), 0)
+
+    def test_api_reason_informational_query_no_proposal(self) -> None:
+        """When action_required is false, workflow_proposal is None while sources and status are returned."""
+        json_headers = {"Content-Type": "application/json"}
+        code, data = self._call_post("/api/reason", json_headers, {
+            "user_query": "explain this build failure",
+            "scenario": "error",
+        })
+        self.assertEqual(code, 200)
+        self.assertEqual(data["status"], "success")
+        self.assertIsInstance(data["sources"], list)
+        self.assertFalse(data.get("action_required", False))
+        self.assertIsNone(data["workflow_proposal"])
+
+    def test_api_reason_file_action_delete_files_rejected_and_no_tool_executed(self) -> None:
+        """
+        POST /api/reason with file_action scenario and user_query 'Delete these files'.
+        Asserts exact observed behavior: HTTP 200, status='rejected', requires_approval=True,
+        non-empty rejection_reason, action_type='delete_files', and zero tool executions.
+        """
+        from agentic_workflow.tools import _MOCK_GENERATED_REPORTS, reset_mock_tools_state
+        reset_mock_tools_state()
+
+        json_headers = {"Content-Type": "application/json"}
+        code, data = self._call_post("/api/reason", json_headers, {
+            "user_query": "Delete these files",
+            "scenario": "file_action",
+        })
+
+        self.assertEqual(code, 200)
+        self.assertEqual(data["action_type"], "delete_files")
+        self.assertTrue(data["action_required"])
+
+        self.assertIn("workflow_proposal", data)
+        proposal = data["workflow_proposal"]
+        self.assertIsNotNone(proposal)
+        self.assertEqual(proposal["status"], "rejected")
+        self.assertTrue(proposal["requires_approval"])
+        self.assertTrue(len(proposal["rejection_reason"]) > 0)
+        self.assertIn("delete_files", proposal["rejection_reason"])
+
+        # Zero tools executed
+        self.assertEqual(len(_MOCK_GENERATED_REPORTS), 0)
 
     def test_api_preview_happy_path(self) -> None:
         """Valid /api/preview query must return 200 with rendered prompt preview."""

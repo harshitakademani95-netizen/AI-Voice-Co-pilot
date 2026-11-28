@@ -18,6 +18,7 @@ from http.server import HTTPServer
 import pytest
 
 import server
+# pyrefly: ignore[missing-module-attribute]
 from server import SESSION_TOKEN, WorkflowHTTPHandler, init_demo_plan, executor
 
 
@@ -37,6 +38,7 @@ def live_server():
     httpd.server_close()
 
 
+# pyrefly: ignore[bad-function-definition]
 def make_request(url: str, method: str = "GET", data: dict = None, headers: dict = None):
     req_headers = headers or {}
     body = None
@@ -115,6 +117,7 @@ class TestServerAPI:
         status, err_data = make_request(
             f"{live_server}/api/v1/approvals",
             method="POST",
+            # pyrefly: ignore[bad-index]
             data={"approval_id": pending_req["approval_id"], "decision": "invalid_choice"},
             headers={"Content-Type": "application/json", "X-Session-Token": SESSION_TOKEN}
         )
@@ -138,6 +141,7 @@ class TestServerAPI:
         )
 
         _, state_data = make_request(f"{live_server}/api/v1/state")
+        # pyrefly: ignore[bad-index]
         approval_id = state_data["pending_approval"]["approval_id"]
 
         # First click: successfully approved
@@ -148,6 +152,7 @@ class TestServerAPI:
             headers={"Content-Type": "application/json", "X-Session-Token": SESSION_TOKEN}
         )
         assert status1 == 200
+        # pyrefly: ignore[bad-index]
         assert data1["result"]["final_state"] == "succeeded"
 
         # Second click: must return HTTP 400 and not crash the handler
@@ -183,6 +188,7 @@ class TestServerAPI:
 
         # 3. Approve via HTTP
         status, state_data = make_request(f"{live_server}/api/v1/state")
+        # pyrefly: ignore[bad-index]
         approval_id = state_data["pending_approval"]["approval_id"]
 
         status, app_data = make_request(
@@ -197,7 +203,9 @@ class TestServerAPI:
             headers={"Content-Type": "application/json", "X-Session-Token": SESSION_TOKEN}
         )
         assert status == 200
+        # pyrefly: ignore[bad-index]
         assert app_data["result"]["final_state"] == "succeeded"
+        # pyrefly: ignore[bad-index]
         assert "step-002" in app_data["result"]["executed_step_ids"]
 
     def test_failing_scenario_deliberate_error_and_state_failed(self, live_server):
@@ -215,6 +223,7 @@ class TestServerAPI:
         # Check state is DRAFT
         status, state_data = make_request(f"{live_server}/api/v1/state")
         assert state_data["state"] == "draft"
+        # pyrefly: ignore[bad-index]
         assert state_data["plan"]["workflow_id"] == "plan-fail-scenario"
 
         # 2. Run failing scenario
@@ -232,6 +241,7 @@ class TestServerAPI:
         status, state_after = make_request(f"{live_server}/api/v1/state")
         assert state_after["state"] == "failed"
         assert "task_id" in (state_after["error_message"] or "")
+        # pyrefly: ignore[bad-index]
         failed_step = state_after["plan"]["steps"][0]
         assert failed_step["status"] == "failed"
         assert "task_id" in (failed_step["error"] or "")

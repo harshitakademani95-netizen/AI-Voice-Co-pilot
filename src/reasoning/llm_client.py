@@ -28,6 +28,8 @@ from typing import Any, Callable, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.context.schemas import (
+    ContextItem,
+    ContextType,
     ReasoningRequest,
     ReasoningResult,
     RiskCategory,
@@ -39,6 +41,11 @@ from src.prompts.versioned_prompts import (
     build_versioned_prompt,
 )
 from src.reasoning.mock_engine import MockReasoningEngine
+try:
+    from src.telemetry.latency_tracker import LatencyTracker, PipelineLatencyReport
+except ImportError:
+    LatencyTracker = None  # type: ignore[assignment, misc]
+    PipelineLatencyReport = None  # type: ignore[assignment, misc]
 
 
 # =============================================================================
@@ -369,10 +376,13 @@ class LLMClientAdapter(BaseLLMClient):
         provider: Optional[BaseLLMClient] = None,
         prompt_registry: Optional[PromptRegistry] = None,
         sleeper: Optional[Callable[[float], None]] = None,
+        consent_verifier: Optional[Callable[[], bool]] = None,
     ):
         self._config = config or LLMClientConfig()
         self._registry = prompt_registry or DEFAULT_REGISTRY
         self._sleeper = sleeper or time.sleep
+        self._consent_verifier = consent_verifier
+        self._last_latency_report: Optional[PipelineLatencyReport] = None
 
         # Safety: Enforce offline mock mode by default; reject unconfigured real providers
         if self._config.provider != "mock":
@@ -397,6 +407,11 @@ class LLMClientAdapter(BaseLLMClient):
     def registry(self) -> PromptRegistry:
         """Active prompt registry."""
         return self._registry
+
+    @property
+    def last_latency_report(self) -> Optional[PipelineLatencyReport]:
+        """Telemetry latency report from the most recent generate() invocation."""
+        return self._last_latency_report
 
     def build_prompt(self, request: ReasoningRequest) -> str:
         """
@@ -652,6 +667,25 @@ class LLMClientAdapter(BaseLLMClient):
         # Validate that prompt template exists in registry
         self._registry.get(request.prompt_version)
 
+        # Consent verification: reject unauthorized screen context if consent is revoked
+        if self._consent_verifier is not None and not self._consent_verifier():
+            has_screen_context = any(
+                item.context_type == ContextType.SCREEN or getattr(item, "screen_context", None) is not None
+                for item in request.context_items
+            )
+            if has_screen_context:
+                from src.context.capture_adapter import CapturePermissionError
+                raise CapturePermissionError(
+                    "Cannot process request: user consent is revoked and unauthorized screen context is present."
+                )
+
+        tracker = LatencyTracker() if LatencyTracker is not None else None
+        if tracker is not None:
+            with tracker.measure_stage("prompt_construction"):
+                _ = self.build_prompt(request)
+        else:
+            _ = self.build_prompt(request)
+
         attempt = 0
         delay = self._config.retry_delay_seconds
 
@@ -661,52 +695,68 @@ class LLMClientAdapter(BaseLLMClient):
             else self._provider.generate
         )
 
-        while True:
-            attempt += 1
-            try:
-                raw_output = self._execute_with_timeout(
-                    target_func,
-                    request,
-                    self._config.timeout_seconds,
-                )
-                return self.validate_output(raw_output, request)
+        try:
+            while True:
+                attempt += 1
+                try:
+                    if tracker is not None:
+                        with tracker.measure_stage("llm_adapter"):
+                            raw_output = self._execute_with_timeout(
+                                target_func,
+                                request,
+                                self._config.timeout_seconds,
+                            )
+                        with tracker.measure_stage("output_validation"):
+                            result = self.validate_output(raw_output, request)
+                        self._last_latency_report = tracker.get_report(is_mock=True)
+                    else:
+                        raw_output = self._execute_with_timeout(
+                            target_func,
+                            request,
+                            self._config.timeout_seconds,
+                        )
+                        result = self.validate_output(raw_output, request)
+                    return result
 
-            except (LLMTransientError, LLMTimeoutError) as exc:
-                is_timeout = isinstance(exc, LLMTimeoutError)
+                except (LLMTransientError, LLMTimeoutError) as exc:
+                    is_timeout = isinstance(exc, LLMTimeoutError)
 
-                # Check if timeout is configured as retryable
-                if is_timeout and not self._config.retry_on_timeout:
-                    raise exc
+                    # Check if timeout is configured as retryable
+                    if is_timeout and not self._config.retry_on_timeout:
+                        raise exc
 
-                if attempt > self._config.max_retries:
-                    if is_timeout:
-                        raise LLMTimeoutError(
-                            f"Request timed out after {attempt} attempt(s) "
-                            f"(timeout ceiling: {self._config.timeout_seconds:.2f}s): {exc}"
+                    if attempt > self._config.max_retries:
+                        if is_timeout:
+                            raise LLMTimeoutError(
+                                f"Request timed out after {attempt} attempt(s) "
+                                f"(timeout ceiling: {self._config.timeout_seconds:.2f}s): {exc}"
+                            ) from exc
+                        raise LLMTransientError(
+                            f"Request failed after {attempt} attempt(s) "
+                            f"(max retries: {self._config.max_retries}): {exc}"
                         ) from exc
-                    raise LLMTransientError(
-                        f"Request failed after {attempt} attempt(s) "
-                        f"(max retries: {self._config.max_retries}): {exc}"
-                    ) from exc
 
-                # Sleep before retrying
-                if delay > 0:
-                    self._sleeper(delay)
-                    delay *= self._config.backoff_multiplier
+                    # Sleep before retrying
+                    if delay > 0:
+                        self._sleeper(delay)
+                        delay *= self._config.backoff_multiplier
 
-            except (
-                LLMValidationError,
-                LLMAuthenticationError,
-                LLMConfigurationError,
-                TypeError,
-                ValueError,
-                KeyError,
-            ):
-                # Non-transient errors: fast-fail without retrying
-                raise
-            except Exception as exc:
-                # Unexpected errors wrapped cleanly
-                raise LLMClientError(f"Unexpected provider error: {exc}") from exc
+                except (
+                    LLMValidationError,
+                    LLMAuthenticationError,
+                    LLMConfigurationError,
+                    TypeError,
+                    ValueError,
+                    KeyError,
+                ):
+                    # Non-transient errors: fast-fail without retrying
+                    raise
+                except Exception as exc:
+                    # Unexpected errors wrapped cleanly
+                    raise LLMClientError(f"Unexpected provider error: {exc}") from exc
+        finally:
+            if tracker is not None and self._last_latency_report is None:
+                self._last_latency_report = tracker.get_report(is_mock=True)
 
     def reason_safe(self, request_or_dict: Any) -> ReasoningResult:
         """

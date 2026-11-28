@@ -90,7 +90,7 @@ def _run_demo() -> int:
     # =========================================================================
     # STEP 1: Voice & Transcription Pipeline
     # =========================================================================
-    print_header("Voice Input & Speech Transcription (W1 Audio + STT)", 1)
+    print_header("Voice Input & Speech Transcription (Scripted Transcript Fixture)", 1)
 
     print_substep("1.1 Creating synthetic 16kHz mono audio chunk...")
     audio_fmt = AudioFormat(sample_rate=16000, channels=1, sample_width=2)
@@ -101,14 +101,15 @@ def _run_demo() -> int:
     print(f"    Duration:          {chunk.duration_ms:.1f} ms")
     print(f"    Frame Size:        {chunk.format.frame_size} bytes")
 
-    print_substep("1.2 Executing deterministic offline speech transcription...")
+    print_substep("1.2 Ingesting query via deterministic scripted transcript fixture...")
     transcriber = ScriptedTranscriber(scripted_text="check task status for audit")
     transcriber.initialize()
     stt_events = transcriber.transcribe_chunk(chunk.data, is_last=True)
-    print(f"    Transcriber Execution: {len(stt_events)} event(s) emitted on raw AudioChunk.")
+    print(f"    Transcriber Execution: {len(stt_events)} event(s) emitted from scripted fixture.")
     final_event = next(e for e in stt_events if e.event_type == TranscriptEventType.FINAL and e.segment is not None)
+    # Using deterministic scripted transcript fixture; audio is not acoustically transcribed
     user_spoken_query = final_event.segment.text
-    print(f"    Transcribed Query: '{user_spoken_query}'")
+    print(f"    Query (scripted transcript fixture): '{user_spoken_query}'")
     print(f"    Transcriber State: {transcriber.state.value}")
 
     # =========================================================================

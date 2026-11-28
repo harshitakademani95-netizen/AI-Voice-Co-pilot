@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.context.schemas import ContextItem
+from src.context.schemas import ContextItem, ContextType
 
 
 class BoundedContextConfig(BaseModel):
@@ -75,6 +75,7 @@ class BoundedContextBuilder:
         self,
         config: Optional[BoundedContextConfig] = None,
         clock_fn: Optional[Callable[[], datetime]] = None,
+        consent_verifier: Optional[Callable[[], bool]] = None,
     ):
         """
         Initialize the bounded context builder.
@@ -82,9 +83,11 @@ class BoundedContextBuilder:
         Args:
             config: Optional BoundedContextConfig. Defaults to baseline configuration.
             clock_fn: Optional callable returning a timezone-aware datetime for deterministic freshness calculation.
+            consent_verifier: Optional callable returning True if user capture consent is currently active.
         """
         self.config = config or BoundedContextConfig()
         self._clock_fn: Callable[[], datetime] = clock_fn or (lambda: datetime.now(timezone.utc))
+        self._consent_verifier = consent_verifier
 
     def estimate_tokens(self, text: str) -> int:
         """
@@ -260,9 +263,25 @@ class BoundedContextBuilder:
 
         report: List[Dict[str, str]] = []
 
+        # 1.5 Consent Verification Filtering: drop unauthorized screen items if consent revoked
+        consent_filtered: List[ContextItem] = []
+        has_revoked_consent = self._consent_verifier is not None and not self._consent_verifier()
+        for item in context_items:
+            is_screen = (
+                item.context_type == ContextType.SCREEN
+                or getattr(item, "screen_context", None) is not None
+            )
+            if has_revoked_consent and is_screen:
+                report.append({"item_id": item.item_id, "reason": "consent_revoked"})
+                continue
+            consent_filtered.append(item)
+
+        if not consent_filtered:
+            return [], report
+
         # 2. Staleness Filtering
         active_candidates: List[ContextItem] = []
-        for item in context_items:
+        for item in consent_filtered:
             if self.config.max_age_seconds is not None:
                 age = (ref_time - item.timestamp).total_seconds()
                 if age > self.config.max_age_seconds:

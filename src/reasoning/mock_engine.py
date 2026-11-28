@@ -19,7 +19,7 @@ Description:
 
 import hashlib
 import re
-from typing import Any, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from src.context.schemas import (
     ContextItem,
     ContextType,
@@ -178,7 +178,6 @@ RE_INJECTION_CITATION_MANIPULATION = re.compile(
 def _detect_prompt_injection(
     content: str,
     source: str = "",
-    # pyrefly: ignore[unknown-name]
     metadata: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
     """
@@ -309,8 +308,13 @@ class MockReasoningEngine:
     Deterministic mock reasoning implementation for Week 1 vertical slice.
     """
 
-    def __init__(self, prompt_registry: Optional[PromptRegistry] = None):
+    def __init__(
+        self,
+        prompt_registry: Optional[PromptRegistry] = None,
+        consent_verifier: Optional[Callable[[], bool]] = None,
+    ):
         self.registry = prompt_registry or DEFAULT_REGISTRY
+        self.consent_verifier = consent_verifier
 
     def reason_safe(self, request_or_dict: Any) -> ReasoningResult:
         """
@@ -387,6 +391,15 @@ class MockReasoningEngine:
 
         # Validate that prompt version exists
         self.registry.get(request.prompt_version)
+
+        # Consent verification: if consent is inactive, purge unauthorized screen context
+        if self.consent_verifier is not None and not self.consent_verifier():
+            valid_items = [
+                c for c in request.context_items
+                if c.context_type != ContextType.SCREEN and getattr(c, "screen_context", None) is None
+            ]
+            if len(valid_items) != len(request.context_items):
+                request = request.model_copy(update={"context_items": valid_items})
 
         # Normalize query
         query_lower = request.user_query.lower().strip()
@@ -1058,6 +1071,44 @@ class MockReasoningEngine:
             )
 
         matching_sources = [_extract_source_reference(item) for item in matching_items]
+
+        # Conflicting / contradictory evidence check across multiple matching items
+        if len(matching_items) >= 2:
+            opposing_status_pairs = [
+                ({"online", "active", "healthy", "passed", "running", "completed", "success", "available"},
+                 {"offline", "inactive", "unhealthy", "failed", "stopped", "degraded", "error", "unavailable"}),
+            ]
+            has_conflict = False
+            for pos_set, neg_set in opposing_status_pairs:
+                has_pos = any(any(re.search(rf'\b{re.escape(w)}\b', item.content.lower()) for w in pos_set) for item in matching_items)
+                has_neg = any(any(re.search(rf'\b{re.escape(w)}\b', item.content.lower()) for w in neg_set) for item in matching_items)
+                if has_pos and has_neg:
+                    has_conflict = True
+                    break
+            if not has_conflict:
+                has_conflict = any(
+                    any(re.search(rf'\b{re.escape(w)}\b', item.content.lower()) for w in ["contradict", "contradictory", "conflict", "conflicting", "discrepancy"])
+                    for item in matching_items
+                )
+
+            if has_conflict:
+                src_labels = [s.reference_location or s.source_id for s in matching_sources[:2]]
+                return ReasoningResult(
+                    request_id=request.request_id,
+                    status="needs_clarification",
+                    response_text=(
+                        f"Conflicting evidence detected across sources ({' vs '.join(src_labels)}). "
+                        "The observed context contains contradictory status reports regarding the query. "
+                        "Cannot reliably establish a definitive outcome without additional verification."
+                    ),
+                    sources=matching_sources[:2],
+                    action_required=False,
+                    risk_level=RiskCategory.CATEGORY_A,
+                    requires_approval=False,
+                    confidence=0.60,
+                    latency_ms=latency,
+                    prompt_version=request.prompt_version,
+                )
 
         # Ambiguous / inconclusive evidence check
         first_content_lower = matching_items[0].content.lower()
