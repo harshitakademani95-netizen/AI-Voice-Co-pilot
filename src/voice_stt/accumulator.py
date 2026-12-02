@@ -13,6 +13,7 @@ import bisect
 import math
 from typing import Any, Dict, List, Optional, Set
 
+from voice_stt.logging_utils import get_redacted_logger, safe_event_log_data
 from voice_stt.schemas import (
     STTErrorDetail,
     STTValidationError,
@@ -20,6 +21,8 @@ from voice_stt.schemas import (
     TranscriptEventType,
     TranscriptSegment,
 )
+
+logger = get_redacted_logger("voice_stt.accumulator")
 
 
 class OrderedSegmentAccumulator:
@@ -169,6 +172,8 @@ class OrderedSegmentAccumulator:
         """
         if not isinstance(event, TranscriptEvent):
             raise STTValidationError(f"Expected TranscriptEvent, got {type(event).__name__}")
+
+        logger.debug("Ingesting event: %s", safe_event_log_data(event))
 
         # Session association check
         if self._session_id is None:
@@ -464,6 +469,7 @@ class OrderedSegmentAccumulator:
 
     def clear_interim(self) -> None:
         """Clear active in-flight interim hypothesis without altering committed final segments."""
+        logger.debug("Cleared interim hypothesis: session_id=%s", self._session_id)
         self._interim_segment = None
         self._active_interim_sequence = None
         self._active_interim_timestamp = None

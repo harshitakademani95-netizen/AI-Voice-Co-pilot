@@ -21,6 +21,12 @@ from src.core.errors import AppError, InvalidStateTransitionError, SessionNotFou
 from src.models.session import Session, SessionEvent, SessionState
 from src.repositories.session_repository import InMemorySessionRepository, session_repository
 from src.schemas.audio import AudioChunk, AudioError
+from voice_stt.logging_utils import (
+    get_redacted_logger,
+    redact_sensitive_text,
+    safe_chunk_log_data,
+    safe_event_log_data,
+)
 from voice_stt.orchestrator import OrchestratorCancelledError, TranscriptionOrchestrator
 from voice_stt.schemas import (
     TranscriptEvent,
@@ -28,7 +34,7 @@ from voice_stt.schemas import (
     TranscriptSegment,
 )
 
-logger = logging.getLogger(__name__)
+logger = get_redacted_logger("voice_stt.integration")
 
 # Canonical mapping of STT lifecycle events to backend event stream names
 STT_BACKEND_EVENT_TYPE_MAP: Dict[TranscriptEventType, str] = {
@@ -178,6 +184,7 @@ class BackendEventStreamBridge:
                 raise AttributeError("Repository exposes neither 'add_event' nor 'record_event'.")
             self._published_event_ids.add(event.event_id)
             self._published_events.append(session_evt)
+            logger.debug("Published backend event: %s", safe_event_log_data(event))
             return session_evt
 
         except (SessionNotFoundError, InvalidStateTransitionError, AppError) as exc:
@@ -216,7 +223,12 @@ class BackendEventStreamBridge:
                 "event_type": event.event_type.value,
             }
         )
-        logger.warning(f"Backend event publication skipped for event {event.event_id}: {reason}")
+        sanitized_reason = redact_sensitive_text(reason)
+        logger.warning(
+            "Backend event publication skipped: event_id=%s, reason=%s",
+            event.event_id,
+            sanitized_reason,
+        )
 
 
 class AudioSTTBridge:
@@ -328,6 +340,8 @@ class AudioSTTBridge:
         if chunk.sequence_id in self._seen_sequence_ids:
             return []
         self._seen_sequence_ids.add(chunk.sequence_id)
+
+        logger.debug("AudioSTTBridge processing chunk: %s", safe_chunk_log_data(chunk))
 
         # Ensure session ID is associated with the chunk metadata
         if not chunk.metadata:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import concurrent.futures
 import math
 import re
+import threading
 import time
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 from uuid import uuid4
@@ -28,6 +29,7 @@ from voice_stt.adapter import (
     STTAdapterStatus,
 )
 from voice_stt.fake_transcriber import DeterministicFakeTranscriber
+from voice_stt.logging_utils import get_redacted_logger, safe_chunk_log_data, safe_event_log_data
 from voice_stt.schemas import (
     AudioChunk,
     STTErrorDetail,
@@ -37,10 +39,12 @@ from voice_stt.schemas import (
     TranscriptSegment,
 )
 
+logger = get_redacted_logger("voice_stt.orchestrator")
+
 
 def sanitize_error_message(message: str) -> str:
     """Mask credentials, tokens, or API keys in error strings."""
-    redacted = re.sub(r"sk-[a-zA-Z0-9]{20,}", "[REDACTED_API_KEY]", message)
+    redacted = re.sub(r"sk-[a-zA-Z0-9_\-]{16,}", "[REDACTED_API_KEY]", message)
     redacted = re.sub(r"Bearer\s+[a-zA-Z0-9_\-\.]+", "Bearer [REDACTED_TOKEN]", redacted, flags=re.IGNORECASE)
     redacted = re.sub(r"password\s*[:=]\s*\S+", "password=[REDACTED_PASSWORD]", redacted, flags=re.IGNORECASE)
     return redacted
@@ -486,6 +490,7 @@ class TranscriptionOrchestrator:
         self._retries_attempted: int = 0
         self._timeouts_encountered: int = 0
         self._initialized: bool = False
+        self._lock: threading.RLock = threading.RLock()
 
     @property
     def preprocessor(self) -> Optional[AudioPreprocessor]:
@@ -566,10 +571,12 @@ class TranscriptionOrchestrator:
         notifies the underlying adapter to cancel/release resources.
         Session ID remains intact.
         """
-        self._is_cancelled = True
-        self._accumulator.clear_interim()
-        if hasattr(self._adapter, "cancel") and callable(self._adapter.cancel):
-            self._adapter.cancel()
+        with self._lock:
+            self._is_cancelled = True
+            logger.info("Cancellation invoked: session_id=%s", self._session_id)
+            self._accumulator.clear_interim()
+            if hasattr(self._adapter, "cancel") and callable(self._adapter.cancel):
+                self._adapter.cancel()
 
     def _activate_fallback_and_process(
         self,
@@ -582,6 +589,11 @@ class TranscriptionOrchestrator:
         self._fallback_triggered = True
         self._fallback_reason = trigger_error.code
         self._fallback_error = trigger_error
+        logger.warning(
+            "Activating fallback transcriber: session_id=%s, trigger_error_code=%s",
+            self._session_id,
+            trigger_error.code,
+        )
 
         # Prepare fallback adapter if not already created
         if self._fallback_adapter is None:
@@ -681,8 +693,11 @@ class TranscriptionOrchestrator:
         Returns:
             List of TranscriptEvent objects emitted by the adapter for this chunk.
         """
-        if self._is_cancelled:
-            raise OrchestratorCancelledError("Transcription operation was cancelled.")
+        with self._lock:
+            if self._is_cancelled:
+                raise OrchestratorCancelledError("Transcription operation was cancelled.")
+
+        logger.debug("Processing audio chunk: %s", safe_chunk_log_data(chunk))
 
         if not self._initialized:
             self.initialize()
@@ -732,25 +747,32 @@ class TranscriptionOrchestrator:
                         ):
                             return self._activate_fallback_and_process(active_chunk, is_last, error_event.error)
 
-                        # Non-retryable error, simulated test injection, or retries exhausted: ingest events and return
-                        for event in events:
-                            if self._session_id and (
-                                event.session_id == "default-session"
-                                or event.session_id == getattr(self._adapter, "session_id", None)
-                            ):
-                                object.__setattr__(event, "session_id", self._session_id)
-                            self._accumulator.ingest_event(event)
-                        return events
+                        with self._lock:
+                            if self._is_cancelled:
+                                return []
+                            # Non-retryable error, simulated test injection, or retries exhausted: ingest events and return
+                            for event in events:
+                                if self._session_id and (
+                                    event.session_id == "default-session"
+                                    or event.session_id == getattr(self._adapter, "session_id", None)
+                                ):
+                                    object.__setattr__(event, "session_id", self._session_id)
+                                self._accumulator.ingest_event(event)
+                            return events
 
-                # Successful processing: ingest events and return
-                for event in events:
-                    if self._session_id and (
-                        event.session_id == "default-session"
-                        or event.session_id == getattr(self._adapter, "session_id", None)
-                    ):
-                        object.__setattr__(event, "session_id", self._session_id)
-                    self._accumulator.ingest_event(event)
-                return events
+                with self._lock:
+                    if self._is_cancelled:
+                        raise OrchestratorCancelledError("Transcription operation was cancelled.")
+                    # Successful processing: ingest events and return
+                    for event in events:
+                        if self._session_id and (
+                            event.session_id == "default-session"
+                            or event.session_id == getattr(self._adapter, "session_id", None)
+                        ):
+                            object.__setattr__(event, "session_id", self._session_id)
+                        logger.debug("Emitted transcript event: %s", safe_event_log_data(event))
+                        self._accumulator.ingest_event(event)
+                    return events
 
             except (AssertionError, NameError, SystemExit, KeyboardInterrupt):
                 raise

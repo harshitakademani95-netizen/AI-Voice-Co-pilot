@@ -52,8 +52,8 @@ This pull request completes the full scope of **Week 3 (SDE 3 Speech-to-Text)** 
 - Isolated backend errors (missing or terminal sessions) so the STT accumulator is never corrupted.
 
 ### Day 21: Integration Evidence, Documentation & Verification
-- Authored [docs/WEEK3_INTEGRATION_EVIDENCE.md](file:///C:/Users/Disha%20D%20K/OneDrive/Desktop/AI%20Voice%20Co-Pilot/docs/WEEK3_INTEGRATION_EVIDENCE.md) documenting complete architecture, flows, and feature verification.
-- Authored [docs/WEEK3_DEMO_GUIDE.md](file:///C:/Users/Disha%20D%20K/OneDrive/Desktop/AI%20Voice%20Co-Pilot/docs/WEEK3_DEMO_GUIDE.md) providing copy-paste commands to demonstrate all capabilities.
+- Authored [docs/WEEK3_INTEGRATION_EVIDENCE.md](docs/WEEK3_INTEGRATION_EVIDENCE.md) documenting complete architecture, flows, and feature verification.
+- Authored [docs/WEEK3_DEMO_GUIDE.md](docs/WEEK3_DEMO_GUIDE.md) providing copy-paste commands to demonstrate all capabilities.
 - Verified test suite pass rate: **169 / 169 passed (100%)** in 0.51s.
 - Executed `git diff --check` with zero whitespace errors or merge conflicts.
 
@@ -119,4 +119,4 @@ Total: 169 passed, 0 failed, 0 errors, 0 skipped (100% pass rate)
    ```powershell
    git diff --check
    ```
-3. Run the interactive end-to-end demo script documented in [docs/WEEK3_DEMO_GUIDE.md](file:///C:/Users/Disha%20D%20K/OneDrive/Desktop/AI%20Voice%20Co-Pilot/docs/WEEK3_DEMO_GUIDE.md#2-interactive-mock-demonstration-script).
+3. Run the interactive end-to-end demo script documented in [docs/WEEK3_DEMO_GUIDE.md](docs/WEEK3_DEMO_GUIDE.md#2-interactive-mock-demonstration-script).
