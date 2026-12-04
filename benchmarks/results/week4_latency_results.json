@@ -1,0 +1,63 @@
+{
+  "benchmark_metadata": {
+    "name": "STT Latency Benchmark",
+    "workstream": "W2 - Speech-to-Text (Week 4)",
+    "mode": "mock_deterministic",
+    "disclaimer": "Measured using deterministic mock adapter; reflects local software pipeline overhead only.",
+    "timestamp_utc": "2026-12-02T13:29:54.309254+00:00",
+    "iterations": 5,
+    "chunks_per_iteration": 50,
+    "total_chunks_processed": 250,
+    "total_wall_time_sec": 0.0118,
+    "unit": "milliseconds",
+    "threshold_max_mean_ms": 5.0,
+    "threshold_passed": true
+  },
+  "metrics": {
+    "chunk_processing_latency": {
+      "count": 250,
+      "mean_ms": 0.0423,
+      "median_ms": 0.0295,
+      "p95_ms": 0.1062,
+      "p99_ms": 0.1802,
+      "min_ms": 0.0238,
+      "max_ms": 0.3797
+    },
+    "transcription_latency": {
+      "count": 250,
+      "mean_ms": 0.0304,
+      "median_ms": 0.0197,
+      "p95_ms": 0.0764,
+      "p99_ms": 0.1354,
+      "min_ms": 0.0161,
+      "max_ms": 0.3308
+    },
+    "e2e_chunk_to_transcript_latency": {
+      "count": 250,
+      "mean_ms": 0.0444,
+      "median_ms": 0.0307,
+      "p95_ms": 0.111,
+      "p99_ms": 0.1864,
+      "min_ms": 0.0248,
+      "max_ms": 0.3899
+    },
+    "interim_event_latency": {
+      "count": 165,
+      "mean_ms": 0.0373,
+      "median_ms": 0.02619996666908264,
+      "p95_ms": 0.0839,
+      "p99_ms": 0.1724,
+      "min_ms": 0.0239,
+      "max_ms": 0.3585
+    },
+    "finalization_latency": {
+      "count": 85,
+      "mean_ms": 0.0539,
+      "median_ms": 0.036700163036584854,
+      "p95_ms": 0.1268,
+      "p99_ms": 0.2009,
+      "min_ms": 0.0331,
+      "max_ms": 0.3828
+    }
+  }
+}
