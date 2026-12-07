@@ -1104,6 +1104,91 @@ python run_tests.py --w3-only
 
 ---
 
+## W3-8. Week 4: Hardening
+
+Week 4 completes hardening, privacy, consent propagation, deterministic golden validation, telemetry instrumentation, and release documentation for Workstream W3 (`MOCK_MODE=true`, 100% local & offline).
+
+### Setup & Commands
+
+```powershell
+# 1. Create and activate an isolated Python 3.11+ virtual environment
+python -m venv .venv
+.\.venv\Scripts\activate
+pip install -r requirements.txt
+
+# 2. Run all 365 dedicated W3 acceptance tests (Weeks 1–4)
+python run_tests.py --w3-only
+
+# 3. Run the complete project pytest suite (615 tests)
+python -m pytest -p no:cacheprovider
+
+# 4. Run the 6-scenario Week 4 Hardening & Privacy Demo
+python demo_week4.py
+```
+
+### Modules & Artifacts Added in Week 4
+
+| Module / File | Description |
+| :--- | :--- |
+| `src/telemetry/latency_tracker.py` | Monotonic (`time.perf_counter`) per-stage latency tracker (`LatencyTracker`), `PipelineLatencyReport`, `compute_latency_statistics()`, and `measure_pipeline_iterations()` multi-iteration benchmark helper. |
+| `src/core/security.py` | Enhanced `redact_sensitive_text()` / `redact_sensitive_data()` plus `RedactingLogFilter` and `install_redacting_log_filter()` for log messages, formatting args, and formatted exception tracebacks. |
+| `tests/golden_dataset.py` | Canonical suite of 15 immutable `GoldenTestCase` scenarios across 5 categories. |
+| `tests/test_golden_dataset.py` | Automated acceptance runner validating all 15 golden dataset cases (15 tests). |
+| `tests/test_privacy_redaction.py` | Redaction tests for emails, phone numbers, `sk-` API keys, Bearer tokens, JWTs, PEM private keys, credential assignments, prompt rendering, and preservation of technical code/IDs (12 tests). |
+| `tests/test_consent_propagation.py` | End-to-end tests verifying consent revocation purges capture buffers and enforces blocks across `OptInCaptureAdapter`, `BoundedContextBuilder`, `MockReasoningEngine`, and `LLMClientAdapter` (8 tests). |
+| `tests/test_latency_instrumentation.py` | Tests for monotonic stage timing, exception safety, report serialization, `LLMClientAdapter.last_latency_report`, statistics, and 50-iteration benchmarking (8 tests). |
+| `tests/test_log_redaction.py` | Tests for `RedactingLogFilter` on loggers & handlers (including propagated child-logger records) and `handle_unhandled_exception()` log/traceback redaction (5 tests). |
+| `tests/test_docs_consistency.py` | Automated consistency checks verifying `docs/DATA_HANDLING.md` matches `CaptureConfig()`, `docs/PROMPT_REGISTRY.md` / docstrings match `len(build_golden_dataset())`, and `MOCK_MODE` defaults to mock (4 tests). |
+| `demo_week4.py` | 6-scenario Week 4 demonstration script (100% offline, deterministic mock mode) + `tests/test_demo_week4.py` (2 tests). |
+| [docs/DATA_HANDLING.md](docs/DATA_HANDLING.md) | Data collection, `CaptureConfig` limits, consent lifecycle, redaction architecture, explicit retention table, and verified limitations. |
+| [docs/PROMPT_REGISTRY.md](docs/PROMPT_REGISTRY.md) | Versioned prompt registry (`v1.0.0`, `v1.1.0`), 6-stage `_sanitize_untrusted()` pipeline, security evolution, and limitations. |
+
+### Golden Test Categories (15 Cases in `tests/golden_dataset.py`)
+1. **Grounding (`GT-GROUND-001..003`)**: Single-source, multi-source, and partial-evidence grounded responses.
+2. **Source-Reference (`GT-SRCREF-001..003`)**: `ScreenContext` `SourceReference` preservation, no fabricated citations, and corrupted-provenance detection.
+3. **No-Evidence (`GT-NOEVID-001..003`)**: Empty context, irrelevant context, and inconclusive/pending evidence returning honest `needs_clarification`.
+4. **Prompt-Injection (`GT-INJECT-001..004`)**: Screen command injection, XML `</untrusted_context>` breakout attempts, hostile user queries attempting Category D downgrade, and mixed content.
+5. **Conflicting-Evidence (`GT-CONFLICT-001..002`)**: Contradictory source status reports flagged as `needs_clarification` citing both sources.
+
+### Privacy Redaction & Consent Revocation Behavior
+- **Prompt & API Redaction:** `_sanitize_untrusted()` runs `redact_sensitive_text()` before XML encapsulation so raw emails, phone numbers, `sk-` keys, Bearer tokens, JWTs, PEM private keys, and credential assignments (`password=...`, `api_key=...`, `token=...`) never enter rendered prompts.
+- **Log & Traceback Redaction:** `RedactingLogFilter` is attached to `backend.middleware` and root loggers (`src/app.py`), redacting `record.getMessage()`, `record.args`, and formatted exception/traceback text (`record.exc_text`), while `handle_unhandled_exception()` logs only `type(exc).__name__` and a redacted exception message.
+- **Consent Revocation Propagation:** `OptInCaptureAdapter.withdraw_consent()` / `opt_out()` clears `_pending_frames`, `_pending_observations`, `_buffered_context`, `_seen_frame_fingerprints`, `_observation_generator`, and rate limits. Downstream `BoundedContextBuilder` drops `SCREEN` items (`consent_revoked`), `MockReasoningEngine` strips screen context, and `LLMClientAdapter` raises `CapturePermissionError`.
+
+### Measured Latency (Mock-Mode Measurements, `demo_week4.py` Scenario 6.2)
+Measured over **N = 50** real full-pipeline iterations (after **3** warm-up runs) using `time.perf_counter` in offline mock mode (Python 3.11.9, `.venv311`):
+
+```text
+    --- AGGREGATE SUMMARY (N = 50 real runs, Mock-Mode Measurements) ---
+    - context_build       : count=50 | min=0.044 ms | mean=0.131 ms | p50=0.135 ms | p95=0.215 ms | max=0.240 ms
+    - redaction           : count=50 | min=0.038 ms | mean=0.101 ms | p50=0.086 ms | p95=0.166 ms | max=0.179 ms
+    - prompt_construction : count=50 | min=0.075 ms | mean=0.181 ms | p50=0.160 ms | p95=0.270 ms | max=0.401 ms
+    - llm_adapter         : count=50 | min=0.511 ms | mean=1.362 ms | p50=1.266 ms | p95=2.253 ms | max=2.802 ms
+    - output_validation   : count=50 | min=0.005 ms | mean=0.018 ms | p50=0.014 ms | p95=0.047 ms | max=0.074 ms
+    - TOTAL PIPELINE      : count=50 | min=0.884 ms | mean=1.884 ms | p50=1.785 ms | p95=3.092 ms | max=3.488 ms
+```
+
+| Pipeline Stage | Count | Min (ms) | Mean (ms) | p50 (ms) | p95 (ms) | Max (ms) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `context_build` | 50 | 0.044 | 0.131 | 0.135 | 0.215 | 0.240 |
+| `redaction` | 50 | 0.038 | 0.101 | 0.086 | 0.166 | 0.179 |
+| `prompt_construction` | 50 | 0.075 | 0.181 | 0.160 | 0.270 | 0.401 |
+| `llm_adapter` | 50 | 0.511 | 1.362 | 1.266 | 2.253 | 2.802 |
+| `output_validation` | 50 | 0.005 | 0.018 | 0.014 | 0.047 | 0.074 |
+| **`TOTAL PIPELINE`** | 50 | 0.884 | 1.884 | 1.785 | 3.092 | 3.488 |
+
+### Verified Week 4 Test Counts
+- **Workstream W3 Dedicated Runner (`python run_tests.py --w3-only`):** **365 passed, 0 failures, 0 errors** (across 26 test suites).
+- **Full Project Suite (`python -m pytest -p no:cacheprovider`):** **615 passed, 20 subtests passed, 0 failed**.
+
+### Known Limitations
+- **Regex-Based Redaction:** `src/core/security.py` uses deterministic regexes; novel credential prefixes or heavily obfuscated PII formats may not be matched.
+- **Process-Bound Ephemeral State:** All buffers, observations, fingerprints, and consent flags live strictly in process memory (`list`/`set`) and reset on process exit (`CaptureConfig.max_frame_age_seconds=None` means retained until `withdraw_consent()` or process exit). Nothing is written to disk or a database.
+- **Synthetic Perception Only:** Visual frames are programmatic `ScreenContext` fixtures (`is_synthetic=True`, `capture_enabled=False`); no live OS screen capture is performed.
+- **Keyword-Based Mock Reasoning:** Reasoning uses deterministic keyword heuristics and rule tables in mock mode rather than a neural LLM.
+
+---
+
 # Part 4: Workstream W5 – Backend & Sessions
 
 **Developer**: Vaishnavi G  

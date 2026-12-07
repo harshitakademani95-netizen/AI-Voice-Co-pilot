@@ -55,8 +55,8 @@ class TestNoBinaryArtifacts(unittest.TestCase):
             if not path.is_file():
                 continue
 
-            # Skip if any parent directory is in SKIP_DIRS
-            if any(part in SKIP_DIRS for part in path.parts):
+            # Skip if any parent directory is in SKIP_DIRS or starts with .venv
+            if any(part in SKIP_DIRS or part.startswith(".venv") for part in path.parts):
                 continue
 
             if path.suffix.lower() not in BINARY_EXTENSIONS:

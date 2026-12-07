@@ -41,11 +41,7 @@ from src.prompts.versioned_prompts import (
     build_versioned_prompt,
 )
 from src.reasoning.mock_engine import MockReasoningEngine
-try:
-    from src.telemetry.latency_tracker import LatencyTracker, PipelineLatencyReport
-except ImportError:
-    LatencyTracker = None  # type: ignore[assignment, misc]
-    PipelineLatencyReport = None  # type: ignore[assignment, misc]
+from src.telemetry.latency_tracker import LatencyTracker, PipelineLatencyReport
 
 
 # =============================================================================
@@ -679,11 +675,8 @@ class LLMClientAdapter(BaseLLMClient):
                     "Cannot process request: user consent is revoked and unauthorized screen context is present."
                 )
 
-        tracker = LatencyTracker() if LatencyTracker is not None else None
-        if tracker is not None:
-            with tracker.measure_stage("prompt_construction"):
-                _ = self.build_prompt(request)
-        else:
+        tracker = LatencyTracker()
+        with tracker.measure_stage("prompt_construction"):
             _ = self.build_prompt(request)
 
         attempt = 0
@@ -699,23 +692,15 @@ class LLMClientAdapter(BaseLLMClient):
             while True:
                 attempt += 1
                 try:
-                    if tracker is not None:
-                        with tracker.measure_stage("llm_adapter"):
-                            raw_output = self._execute_with_timeout(
-                                target_func,
-                                request,
-                                self._config.timeout_seconds,
-                            )
-                        with tracker.measure_stage("output_validation"):
-                            result = self.validate_output(raw_output, request)
-                        self._last_latency_report = tracker.get_report(is_mock=True)
-                    else:
+                    with tracker.measure_stage("llm_adapter"):
                         raw_output = self._execute_with_timeout(
                             target_func,
                             request,
                             self._config.timeout_seconds,
                         )
+                    with tracker.measure_stage("output_validation"):
                         result = self.validate_output(raw_output, request)
+                    self._last_latency_report = tracker.get_report(is_mock=True)
                     return result
 
                 except (LLMTransientError, LLMTimeoutError) as exc:
@@ -755,7 +740,7 @@ class LLMClientAdapter(BaseLLMClient):
                     # Unexpected errors wrapped cleanly
                     raise LLMClientError(f"Unexpected provider error: {exc}") from exc
         finally:
-            if tracker is not None and self._last_latency_report is None:
+            if self._last_latency_report is None:
                 self._last_latency_report = tracker.get_report(is_mock=True)
 
     def reason_safe(self, request_or_dict: Any) -> ReasoningResult:

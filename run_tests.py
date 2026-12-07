@@ -39,8 +39,15 @@ W3_TEST_FILES = [
     "test_workflow_handoff.py",
     "test_final_integration.py",
     "test_week3_gaps.py",
+    "test_golden_dataset.py",
+    "test_privacy_redaction.py",
+    "test_consent_propagation.py",
+    "test_latency_instrumentation.py",
+    "test_log_redaction.py",
+    "test_docs_consistency.py",
     "test_demo_week2.py",
     "test_demo_week3.py",
+    "test_demo_week4.py",
 ]
 
 
