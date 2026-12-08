@@ -4,8 +4,31 @@
 **Project Folder:** `projects/sde-3-voicebot/`  
 **Team Branch:** `team/sde-3-voicebot`  
 **Team:** SDE 3  
-**Status:** 100% Integrated & 103 Unit Tests Passing  
-**Architecture:** Multi-Workstream Voice Assistant System (End-to-End Team Delivery)
+**Current Phase:** Week 4 — Hardening, Concurrency, SSE Reconnection, Log Hygiene, OpenAPI & Release Readiness  
+**Runbook & Demos:** [Operational Runbook](docs/RUNBOOK.md) · [Week 4 Demo Guide](docs/DEMO.md) · [Clean-Clone Verification](docs/CLEAN_CLONE_VERIFICATION.md) · [Known Limitations](docs/KNOWN_LIMITATIONS.md)
+
+---
+
+## Week 4 Quick Start & Release Commands
+
+```powershell
+cd projects/sde-3-voicebot
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+# One-command mock backend launch (http://127.0.0.1:8000/ui/)
+python run_mock.py
+
+# Run complete Week 1–4 automated test suite
+python -m pytest tests -q
+
+# Run live Week 4 release demo (Normal + Reconnect + Failure)
+python demo/demo_week4_release.py
+```
+
+For environment variables, troubleshooting, health/readiness probes, log inspection, and shutdown procedures, see [docs/RUNBOOK.md](docs/RUNBOOK.md).  
+For documented architectural constraints (in-memory repositories, single-process state), see [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 ---
 

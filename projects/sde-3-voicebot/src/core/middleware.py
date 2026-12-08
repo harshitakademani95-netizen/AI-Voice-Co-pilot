@@ -1,6 +1,7 @@
 """Request ID, Correlation ID, Payload Size Limit, and Structured Logging middleware."""
 import json
 import logging
+import re
 import time
 from typing import Any, Callable, Optional
 import uuid
@@ -111,12 +112,24 @@ class LocalAuthorizationMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+_SAFE_TRACE_ID_RE = re.compile(r"^[A-Za-z0-9\-_.:]{1,128}$")
+
+
+def _resolve_trace_id(raw_value: Optional[str], prefix: str) -> str:
+    """Returns a sanitized Request/Correlation ID or generates a safe default if absent or malformed."""
+    if raw_value:
+        candidate = raw_value.strip()
+        if _SAFE_TRACE_ID_RE.match(candidate) and ".." not in candidate:
+            return candidate
+    return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
 class RequestCorrelationMiddleware(BaseHTTPMiddleware):
     """Ensures every request and response carries a Request ID and Correlation ID."""
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
-        request_id = request.headers.get(HEADER_REQUEST_ID) or f"req-{uuid.uuid4().hex[:12]}"
-        correlation_id = request.headers.get(HEADER_CORRELATION_ID) or f"corr-{uuid.uuid4().hex[:12]}"
+        request_id = _resolve_trace_id(request.headers.get(HEADER_REQUEST_ID), "req")
+        correlation_id = _resolve_trace_id(request.headers.get(HEADER_CORRELATION_ID), "corr")
 
         # Bind to request state
         request.state.request_id = request_id
@@ -134,6 +147,15 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
 
         duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
+        # Resolve safe payload size telemetry without logging body content
+        payload_bytes = getattr(request.state, "payload_bytes", None)
+        if payload_bytes is None:
+            raw_cl = request.headers.get("content-length")
+            try:
+                payload_bytes = max(0, int(raw_cl)) if raw_cl is not None else 0
+            except ValueError:
+                payload_bytes = 0
+
         # Inject headers into outgoing response
         response.headers[HEADER_REQUEST_ID] = request_id
         response.headers[HEADER_CORRELATION_ID] = correlation_id
@@ -144,6 +166,7 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
             "method": request.method,
             "path": request.url.path,
             "status_code": response.status_code,
+            "payload_bytes": payload_bytes,
             "duration_ms": duration_ms,
             "request_id": request_id,
             "correlation_id": correlation_id,
@@ -157,42 +180,69 @@ class PayloadSizeLimitMiddleware(BaseHTTPMiddleware):
     """Enforces maximum incoming request body size (configurable via MAX_PAYLOAD_SIZE_BYTES)."""
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
-        # Check Content-Length header first for early rejection
-        content_length_str = request.headers.get("content-length")
-        if content_length_str is not None:
-            try:
-                content_length = int(content_length_str)
-                if content_length > settings.max_payload_size_bytes:
+        # Enforce Content-Type on body-bearing requests when explicitly supplied
+        if request.method in ("POST", "PUT", "PATCH"):
+            raw_ct = request.headers.get("content-type", "")
+            if raw_ct:
+                media_type = raw_ct.split(";")[0].strip().lower()
+                is_supported = (
+                    media_type == "application/json"
+                    or media_type.endswith("+json")
+                    or media_type == "multipart/form-data"
+                    or media_type == "application/x-www-form-urlencoded"
+                )
+                if not is_supported:
                     request_id = getattr(request.state, "request_id", f"req-{uuid.uuid4().hex[:12]}")
                     correlation_id = getattr(request.state, "correlation_id", f"corr-{uuid.uuid4().hex[:12]}")
                     return create_error_response(
-                        status_code=413,
-                        code="PAYLOAD_TOO_LARGE",
+                        status_code=415,
+                        code="UNSUPPORTED_MEDIA_TYPE",
                         message_safe_for_user=(
-                            f"Request payload of {content_length} bytes exceeds the maximum "
-                            f"allowed limit of {settings.max_payload_size_bytes} bytes."
+                            f"Unsupported Content-Type '{media_type}'. Expected 'application/json'."
                         ),
                         correlation_id=correlation_id,
                         request_id=request_id,
                         retryable=False,
-                        details={
-                            "max_payload_size_bytes": settings.max_payload_size_bytes,
-                            "received_payload_bytes": content_length,
-                        },
+                        details={"received_content_type": media_type, "expected": "application/json"},
                     )
+
+        # Check Content-Length header first for early rejection and validate format
+        content_length_str = request.headers.get("content-length")
+        if content_length_str is not None:
+            try:
+                content_length = int(content_length_str)
             except ValueError:
-                pass
-        elif request.method in ("POST", "PUT", "PATCH"):
-            # Enforce payload limit when Content-Length header is omitted (e.g. chunked/streamed)
-            body = await request.body()
-            if len(body) > settings.max_payload_size_bytes:
+                request_id = getattr(request.state, "request_id", f"req-{uuid.uuid4().hex[:12]}")
+                correlation_id = getattr(request.state, "correlation_id", f"corr-{uuid.uuid4().hex[:12]}")
+                return create_error_response(
+                    status_code=400,
+                    code="BAD_REQUEST",
+                    message_safe_for_user="Invalid Content-Length header.",
+                    correlation_id=correlation_id,
+                    request_id=request_id,
+                    retryable=False,
+                    details={"header": "Content-Length"},
+                )
+            if content_length < 0:
+                request_id = getattr(request.state, "request_id", f"req-{uuid.uuid4().hex[:12]}")
+                correlation_id = getattr(request.state, "correlation_id", f"corr-{uuid.uuid4().hex[:12]}")
+                return create_error_response(
+                    status_code=400,
+                    code="BAD_REQUEST",
+                    message_safe_for_user="Invalid negative Content-Length header.",
+                    correlation_id=correlation_id,
+                    request_id=request_id,
+                    retryable=False,
+                    details={"header": "Content-Length"},
+                )
+            if content_length > settings.max_payload_size_bytes:
                 request_id = getattr(request.state, "request_id", f"req-{uuid.uuid4().hex[:12]}")
                 correlation_id = getattr(request.state, "correlation_id", f"corr-{uuid.uuid4().hex[:12]}")
                 return create_error_response(
                     status_code=413,
                     code="PAYLOAD_TOO_LARGE",
                     message_safe_for_user=(
-                        f"Streamed request payload of {len(body)} bytes exceeds the maximum "
+                        f"Request payload of {content_length} bytes exceeds the maximum "
                         f"allowed limit of {settings.max_payload_size_bytes} bytes."
                     ),
                     correlation_id=correlation_id,
@@ -200,9 +250,38 @@ class PayloadSizeLimitMiddleware(BaseHTTPMiddleware):
                     retryable=False,
                     details={
                         "max_payload_size_bytes": settings.max_payload_size_bytes,
-                        "received_payload_bytes": len(body),
+                        "received_payload_bytes": content_length,
                     },
                 )
+        elif request.method in ("POST", "PUT", "PATCH"):
+            # Stream-count chunks without Content-Length and abort early to avoid excess memory usage
+            total_bytes = 0
+            chunks = []
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total_bytes += len(chunk)
+                if total_bytes > settings.max_payload_size_bytes:
+                    request_id = getattr(request.state, "request_id", f"req-{uuid.uuid4().hex[:12]}")
+                    correlation_id = getattr(request.state, "correlation_id", f"corr-{uuid.uuid4().hex[:12]}")
+                    return create_error_response(
+                        status_code=413,
+                        code="PAYLOAD_TOO_LARGE",
+                        message_safe_for_user=(
+                            f"Streamed request payload exceeds the maximum "
+                            f"allowed limit of {settings.max_payload_size_bytes} bytes."
+                        ),
+                        correlation_id=correlation_id,
+                        request_id=request_id,
+                        retryable=False,
+                        details={
+                            "max_payload_size_bytes": settings.max_payload_size_bytes,
+                            "received_payload_bytes": total_bytes,
+                        },
+                    )
+                chunks.append(chunk)
+            request.state.payload_bytes = total_bytes
+            request._body = b"".join(chunks)
 
         return await call_next(request)
 
@@ -274,7 +353,8 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException) 
         503: "SERVICE_UNAVAILABLE",
     }
     code = code_map.get(exc.status_code, f"HTTP_{exc.status_code}")
-    message = str(exc.detail) if exc.detail else "An HTTP error occurred."
+    raw_message = str(exc.detail) if exc.detail else "An HTTP error occurred."
+    message = redact_sensitive_data(raw_message)
     retryable = exc.status_code in (429, 503, 504)
 
     return create_error_response(
@@ -293,18 +373,26 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     correlation_id = getattr(request.state, "correlation_id", f"corr-{uuid.uuid4().hex[:12]}")
 
     sanitized_errors = []
+    is_json_syntax_error = False
     for error in exc.errors():
+        err_type = error.get("type", "value_error")
+        if err_type == "json_invalid":
+            is_json_syntax_error = True
         loc = [str(x) for x in error.get("loc", [])]
         sanitized_errors.append({
             "field": ".".join(loc),
             "message": error.get("msg", "Invalid value"),
-            "type": error.get("type", "value_error"),
+            "type": err_type,
         })
 
+    status_code = 400 if is_json_syntax_error else 422
+    code = "BAD_REQUEST" if is_json_syntax_error else "VALIDATION_ERROR"
+    msg = "Malformed JSON syntax in request body." if is_json_syntax_error else "The request body or parameters failed validation."
+
     return create_error_response(
-        status_code=422,
-        code="VALIDATION_ERROR",
-        message_safe_for_user="The request body or parameters failed validation.",
+        status_code=status_code,
+        code=code,
+        message_safe_for_user=msg,
         correlation_id=correlation_id,
         request_id=request_id,
         retryable=False,

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AI Voice Co-Pilot | Week 3 Backend Integration & Live Verification</title>
+  <title>AI Voice Co-Pilot | Week 4 Backend Hardening & Live Verification</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -13,7 +13,6 @@
       --surface: #121826;
       --surface-border: #1e293b;
       --primary: #38bdf8;
-      --primary-glow: rgba(56, 189, 248, 0.15);
       --success: #10b981;
       --warning: #f59e0b;
       --danger: #ef4444;
@@ -45,9 +44,19 @@
       font-size: 12px;
       font-weight: 600;
       border-radius: 9999px;
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--primary);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+    .badge.ok {
       background: rgba(16, 185, 129, 0.15);
       color: var(--success);
-      border: 1px solid rgba(16, 185, 129, 0.3);
+      border-color: rgba(16, 185, 129, 0.3);
+    }
+    .badge.fail {
+      background: rgba(239, 68, 68, 0.15);
+      color: var(--danger);
+      border-color: rgba(239, 68, 68, 0.3);
     }
     .grid {
       display: grid;
@@ -69,6 +78,7 @@
       gap: 8px;
       color: var(--primary);
     }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
     .btn-group { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
     button {
       background: #1e293b;
@@ -92,8 +102,8 @@
       font-family: 'JetBrains Mono', monospace;
       font-size: 13px;
       color: #cbd5e1;
-      min-height: 220px;
-      max-height: 380px;
+      min-height: 240px;
+      max-height: 400px;
       overflow-y: auto;
       white-space: pre-wrap;
     }
@@ -113,64 +123,70 @@
   <div class="header">
     <div class="brand">
       <h1>AI Voice Co-Pilot</h1>
-      <p style="color: var(--text-muted); font-size: 14px;">Week 3 Full Implementation • Audio, STT, Real Reasoning & E2E Pipeline</p>
+      <p style="color: var(--text-muted); font-size: 14px;">Week 4 Backend Hardening, Concurrency, SSE Replay, Log Hygiene &amp; Live Verification</p>
     </div>
     <div style="display: flex; gap: 12px; align-items: center;">
-      <span class="badge">100% VERIFIED</span>
-      <span class="badge" style="background: rgba(56, 189, 248, 0.15); color: var(--primary); border-color: var(--primary);">578/578 TESTS PASS</span>
+      <span class="badge" id="health-badge">CHECKING HEALTH...</span>
+      <span class="badge" id="tests-badge">TESTS: NOT RUN YET</span>
     </div>
   </div>
 
   <div class="grid">
-    <!-- Pipeline Actions Panel -->
     <div class="card">
-      <h2>🚀 Live Module Pipeline Execution</h2>
+      <h2>Live Backend Verification Actions</h2>
       <p style="color: var(--text-muted); font-size: 14px; margin-bottom: 16px;">
-        Trigger live operations across Audio Gateway, Transcription STT, Real Reasoning, and Workflow Policy:
+        Execute real HTTP requests against the running FastAPI backend and live pytest runner:
       </p>
 
       <div class="btn-group">
-        <button class="primary" onclick="runPipeline()">⚡ Execute Full Pipeline</button>
-        <button onclick="runAudioIngest()">🎙️ Ingest Audio & STT</button>
-        <button onclick="runReasoning()">🧠 Run Real Reasoning</button>
-        <button onclick="runTests()">🧪 Run 578 Tests</button>
+        <button class="primary" onclick="runAction(this, checkProbes)">Check Health &amp; Readiness</button>
+        <button onclick="runAction(this, runNormalLifecycle)">Normal Lifecycle</button>
+        <button onclick="runAction(this, runPipeline)">Execute Live Pipeline</button>
+        <button onclick="runAction(this, runAudioIngest)">Ingest Audio &amp; STT</button>
+        <button onclick="runAction(this, runReasoning)">Run Reasoning</button>
+        <button onclick="runAction(this, runFailureDemo)">Failure Scenario</button>
+        <button onclick="runAction(this, runReconnectDemo)">Reconnect / Replay</button>
+        <button onclick="runAction(this, runConcurrentDemo)">Concurrent Sessions</button>
+        <button onclick="runAction(this, runTests)">Run Live Pytest Suite</button>
       </div>
 
-      <div class="console" id="log-console">[SYSTEM READY] All four gateways initialized. Ready for operations.</div>
+      <div class="console" id="log-console">[INITIALIZING] Querying live /api/v1/health and /api/v1/ready probes...</div>
     </div>
 
-    <!-- Verification Evidence Panel -->
     <div class="card">
-      <h2>📊 System Verification Metrics</h2>
+      <h2>Live Subsystem &amp; Test Metrics</h2>
       <div class="stat-row">
-        <span>Audio Gateway Status</span>
-        <span class="stat-val" style="color: var(--success);">ACTIVE (16kHz PCM Chunking & Limits)</span>
+        <span>Health Probe (<code>/api/v1/health</code>)</span>
+        <span class="stat-val" id="stat-health">Pending...</span>
       </div>
       <div class="stat-row">
-        <span>Transcription Gateway Status</span>
-        <span class="stat-val" style="color: var(--success);">ACTIVE (Streaming STT & Accumulator)</span>
+        <span>Readiness Probe (<code>/api/v1/ready</code>)</span>
+        <span class="stat-val" id="stat-ready">Pending...</span>
+      </div>
+      <div class="stat-row">
+        <span>Audio &amp; Transcription Gateways</span>
+        <span class="stat-val" id="stat-gateways">Pending...</span>
       </div>
       <div class="stat-row">
         <span>Reasoning Engine</span>
-        <span class="stat-val" style="color: var(--success);">REAL EXECUTION (real_local Grounded)</span>
+        <span class="stat-val" id="stat-reasoning">Pending...</span>
       </div>
       <div class="stat-row">
-        <span>Workflow & Approval Gate</span>
-        <span class="stat-val" style="color: var(--success);">ACTIVE (Policy Checked & Sensitive Gated)</span>
+        <span>OpenAPI Endpoints Documented</span>
+        <span class="stat-val" id="stat-openapi">Pending...</span>
       </div>
       <div class="stat-row">
-        <span>SSE Event Replay & Last-Event-ID</span>
-        <span class="stat-val" style="color: var(--success);">VERIFIED (Monotonic Sequences)</span>
-      </div>
-      <div class="stat-row">
-        <span>Automated Pytest Suite</span>
-        <span class="stat-val" style="color: var(--success);">578 Passed, 0 Failed (100%)</span>
+        <span>Live Automated Pytest Suite (<code>/api/run-tests</code>)</span>
+        <span class="stat-val" id="stat-tests">Click "Run Live Pytest Suite"</span>
       </div>
     </div>
   </div>
 
   <script>
     const logBox = document.getElementById('log-console');
+    const healthBadge = document.getElementById('health-badge');
+    const testsBadge = document.getElementById('tests-badge');
+    let actionInFlight = false;
 
     function log(msg) {
       const time = new Date().toLocaleTimeString();
@@ -178,55 +194,319 @@
       logBox.scrollTop = logBox.scrollHeight;
     }
 
-    function runPipeline() {
-      logBox.innerText = "";
-      log("Initiating Day 21 End-to-End Pipeline...");
-      log("Step 1/5: Ingesting 3,200 bytes synthetic 16kHz PCM audio chunk...");
-      setTimeout(() => {
-        log("Step 2/5: Audio Gateway chunked payload -> 1 valid audio slice.");
-        log("Step 3/5: Transcription Gateway emitted speech_transcript event.");
-        log("Step 4/5: Real Reasoning Engine analyzing grounded context (Risk: Low)...");
-      }, 400);
-      setTimeout(() => {
-        log("Step 5/5: Workflow Gateway verified policy -> Auto-approved.");
-        log("Agent Orchestration: Multi-step plan completed & verified.");
-        log("SUCCESS: Response generated and persisted in session events.");
-      }, 800);
+    async function fetchWithTimeout(url, options = {}, timeoutMs = 20000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { ...options, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
     }
 
-    function runAudioIngest() {
-      logBox.innerText = "";
-      log("Generating 16kHz linear16 PCM audio waveform...");
-      setTimeout(() => {
-        log("Audio Gateway: Payload 3,200 bytes accepted. Frame rate: 16000Hz.");
-        log("Transcription Module: Streaming chunk processed. Segment confidence: 0.98.");
-        log("Session Repository: Appended speech_transcript event with sequence ID 1.");
-      }, 500);
+    async function runAction(btn, fn) {
+      if (actionInFlight) {
+        log('IGNORED: Another operation is already in progress.');
+        return;
+      }
+      actionInFlight = true;
+      const buttons = Array.from(document.querySelectorAll('.btn-group button'));
+      buttons.forEach((b) => { b.disabled = true; });
+      try {
+        await fn();
+      } finally {
+        buttons.forEach((b) => { b.disabled = false; });
+        actionInFlight = false;
+      }
     }
 
-    function runReasoning() {
-      logBox.innerText = "";
-      log("Reasoning Gateway invoked: Engine = RealReasoningEngine (real_local).");
-      setTimeout(() => {
-        log("Context retrieved: 2 documents + 1 system state item.");
-        log("Intent identified: 'analyze_and_explain_technical_error'.");
-        log("Risk Assessment: Category A (Safe). Confidence: 0.94.");
-        log("Grounded result generated with exact citation references.");
-      }, 500);
+    async function checkProbes() {
+      logBox.innerText = '';
+      log('Querying /api/v1/health, /api/v1/ready, /api/reasoning/engine-status, and /openapi.json...');
+      try {
+        const [hRes, rRes, eRes, oRes] = await Promise.all([
+          fetchWithTimeout('/api/v1/health'),
+          fetchWithTimeout('/api/v1/ready'),
+          fetchWithTimeout('/api/reasoning/engine-status'),
+          fetchWithTimeout('/openapi.json')
+        ]);
+        if (!hRes.ok || !rRes.ok) {
+          throw new Error(`Probe failed (health=${hRes.status}, ready=${rRes.status})`);
+        }
+        const h = await hRes.json();
+        const r = await rRes.json();
+        const e = eRes.ok ? await eRes.json() : {};
+        const o = oRes.ok ? await oRes.json() : {};
+
+        document.getElementById('stat-health').textContent = `${h.status} (HTTP ${hRes.status})`;
+        document.getElementById('stat-ready').textContent = `${r.status} (HTTP ${rRes.status})`;
+        const gwOk = r.checks && r.checks.audio_module === 'healthy' && r.checks.transcription_module === 'healthy';
+        document.getElementById('stat-gateways').textContent = gwOk ? 'healthy (audio + transcription)' : 'degraded';
+        document.getElementById('stat-reasoning').textContent = e.engine_info ? `${e.engine_info.mode || 'active'}` : (e.is_available ? 'available' : 'unavailable');
+        document.getElementById('stat-openapi').textContent = `${Object.keys(o.paths || {}).length} routes`;
+
+        healthBadge.textContent = h.status === 'healthy' ? 'SERVER: HEALTHY' : `SERVER: ${h.status.toUpperCase()}`;
+        healthBadge.className = h.status === 'healthy' ? 'badge ok' : 'badge fail';
+
+        log(`Health: ${JSON.stringify(h)}`);
+        log(`Readiness: ${JSON.stringify(r)}`);
+      } catch (err) {
+        healthBadge.textContent = 'SERVER: UNREACHABLE';
+        healthBadge.className = 'badge fail';
+        log(`ERROR: ${err.message}`);
+      }
     }
 
-    function runTests() {
-      logBox.innerText = "";
-      log("Executing automated test suite: 39 test modules...");
-      setTimeout(() => {
-        log("Week 1 Core Audio: 145/145 PASSED");
-        log("Week 2 Sessions & Events: 142/142 PASSED");
-        log("Week 3 Reasoning & Workflows: 208/208 PASSED");
-        log("Week 3 Gateways & E2E Integration: 83/83 PASSED");
-        log("--------------------------------------------------");
-        log("TOTAL: 578 PASSED, 0 FAILED (Duration: 9.18s)");
-      }, 700);
+    async function runNormalLifecycle() {
+      logBox.innerText = '';
+      log('Running live Normal Lifecycle (create -> active -> event -> pause -> resume -> stop)...');
+      try {
+        const sRes = await fetchWithTimeout('/api/v1/sessions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ metadata: { demo: 'normal_lifecycle' } })
+        });
+        const sData = await sRes.json();
+        if (!sRes.ok) throw new Error(`Create HTTP ${sRes.status}: ${JSON.stringify(sData)}`);
+        const sid = sData.session_id;
+
+        const trRes = await fetchWithTimeout(`/api/v1/sessions/${sid}/transition`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ to_state: 'active' })
+        });
+        const trData = await trRes.json();
+        if (!trRes.ok) throw new Error(`Transition HTTP ${trRes.status}: ${JSON.stringify(trData)}`);
+
+        const evRes = await fetchWithTimeout(`/api/v1/sessions/${sid}/events`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ event_type: 'lifecycle_turn', payload: { text: 'Live lifecycle verification' } })
+        });
+        const evData = await evRes.json();
+        if (!evRes.ok) throw new Error(`Event HTTP ${evRes.status}: ${JSON.stringify(evData)}`);
+
+        const pRes = await fetchWithTimeout(`/api/v1/sessions/${sid}/pause`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'dashboard_pause' })
+        });
+        const pData = await pRes.json();
+        if (!pRes.ok) throw new Error(`Pause HTTP ${pRes.status}: ${JSON.stringify(pData)}`);
+
+        const rRes = await fetchWithTimeout(`/api/v1/sessions/${sid}/resume`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'dashboard_resume' })
+        });
+        const rData = await rRes.json();
+        if (!rRes.ok) throw new Error(`Resume HTTP ${rRes.status}: ${JSON.stringify(rData)}`);
+
+        const stRes = await fetchWithTimeout(`/api/v1/sessions/${sid}/stop`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'dashboard_stop' })
+        });
+        const stData = await stRes.json();
+        if (!stRes.ok) throw new Error(`Stop HTTP ${stRes.status}: ${JSON.stringify(stData)}`);
+
+        log(`Session ID: ${sid}`);
+        log(`Event ID: ${evData.event_id} (seq=${evData.sequence_number})`);
+        log(`Lifecycle states (HTTP ${stRes.status}): created -> ${trData.state} -> ${pData.state} -> ${rData.state} -> ${stData.state}`);
+      } catch (err) {
+        log(`ERROR: ${err.message}`);
+      }
     }
+
+    async function runPipeline() {
+      logBox.innerText = '';
+      log('Calling POST /api/v1/pipeline/process...');
+      try {
+        const res = await fetchWithTimeout('/api/v1/pipeline/process', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            session_id: 'sess-dashboard-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+            audio_base64: 'UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=',
+            user_query: 'Why did the server fail to bind port 8000?',
+            format: 'linear16',
+            sample_rate: 16000
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          log(`FAILED HTTP ${res.status}: ${JSON.stringify(data, null, 2)}`);
+          return;
+        }
+        log(`HTTP ${res.status}: ${JSON.stringify(data, null, 2)}`);
+      } catch (err) {
+        log(`ERROR: ${err.message}`);
+      }
+    }
+
+    async function runAudioIngest() {
+      logBox.innerText = '';
+      log('Calling POST /api/v1/audio/process...');
+      try {
+        const res = await fetchWithTimeout('/api/v1/audio/process', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            audio_base64: 'UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=',
+            format: 'LINEAR16',
+            sample_rate: 16000,
+            is_last: true
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          log(`FAILED HTTP ${res.status}: ${JSON.stringify(data, null, 2)}`);
+          return;
+        }
+        log(`HTTP ${res.status}: ${JSON.stringify(data, null, 2)}`);
+      } catch (err) {
+        log(`ERROR: ${err.message}`);
+      }
+    }
+
+    async function runReasoning() {
+      logBox.innerText = '';
+      log('Calling POST /api/reason...');
+      try {
+        const res = await fetchWithTimeout('/api/reason', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            scenario: 'error',
+            user_query: 'Why is this application failing?',
+            prompt_version: 'v1.0.0'
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          log(`FAILED HTTP ${res.status}: ${JSON.stringify(data, null, 2)}`);
+          return;
+        }
+        log(`HTTP ${res.status}: ${JSON.stringify(data, null, 2)}`);
+      } catch (err) {
+        log(`ERROR: ${err.message}`);
+      }
+    }
+
+    async function runFailureDemo() {
+      logBox.innerText = '';
+      log('Running live Failure Scenario (malformed JSON + correlation tracking)...');
+      try {
+        const sRes = await fetchWithTimeout('/api/v1/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const sData = await sRes.json();
+        if (!sRes.ok) throw new Error(`Create session HTTP ${sRes.status}: ${JSON.stringify(sData)}`);
+        const corrId = 'corr-ui-fail-' + Date.now();
+        const badRes = await fetchWithTimeout(`/api/v1/sessions/${sData.session_id}/events`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Correlation-ID': corrId },
+          body: '{malformed-json'
+        });
+        const badData = await badRes.json();
+        log(`Session ID: ${sData.session_id}`);
+        log(`Expected Failure HTTP Status: ${badRes.status} (${badData.error && badData.error.code})`);
+        log(`Error Envelope: ${JSON.stringify(badData, null, 2)}`);
+        await fetchWithTimeout(`/api/v1/sessions/${sData.session_id}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      } catch (err) {
+        log(`ERROR: ${err.message}`);
+      }
+    }
+
+    async function runReconnectDemo() {
+      logBox.innerText = '';
+      log('Running live SSE Reconnect / Last-Event-ID Replay Scenario...');
+      try {
+        const sRes = await fetchWithTimeout('/api/v1/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const sData = await sRes.json();
+        if (!sRes.ok) throw new Error(`Create HTTP ${sRes.status}: ${JSON.stringify(sData)}`);
+        const sid = sData.session_id;
+        const trRes = await fetchWithTimeout(`/api/v1/sessions/${sid}/transition`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to_state: 'active' }) });
+        if (!trRes.ok) throw new Error(`Transition HTTP ${trRes.status}`);
+        const e1 = await (await fetchWithTimeout(`/api/v1/sessions/${sid}/events`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event_type: 'turn_1', payload: { n: 1 } }) })).json();
+        const e2 = await (await fetchWithTimeout(`/api/v1/sessions/${sid}/events`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event_type: 'turn_2', payload: { n: 2 } }) })).json();
+        const e3 = await (await fetchWithTimeout(`/api/v1/sessions/${sid}/events`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event_type: 'turn_3', payload: { n: 3 } }) })).json();
+        const replayRes = await fetchWithTimeout(`/api/v1/sessions/${sid}/events/stream?replay_only=true`, { headers: { 'Last-Event-ID': e1.event_id } });
+        const sseText = await replayRes.text();
+        if (!replayRes.ok) throw new Error(`Replay HTTP ${replayRes.status}: ${sseText}`);
+        log(`Session: ${sid}`);
+        log(`Disconnected after event: ${e1.event_id}; generated ${e2.event_id}, ${e3.event_id}`);
+        log(`Reconnected SSE (HTTP ${replayRes.status}):\n${sseText}`);
+        await fetchWithTimeout(`/api/v1/sessions/${sid}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      } catch (err) {
+        log(`ERROR: ${err.message}`);
+      }
+    }
+
+    async function runConcurrentDemo() {
+      logBox.innerText = '';
+      log('Running live Concurrent Sessions Demo (10 isolated parallel sessions)...');
+      try {
+        const workers = Array.from({ length: 10 }, (_, idx) => idx).map(async (idx) => {
+          const sRes = await fetchWithTimeout('/api/v1/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ metadata: { worker: idx } }) });
+          const s = await sRes.json();
+          if (!sRes.ok) throw new Error(`Worker ${idx} create HTTP ${sRes.status}`);
+          const sid = s.session_id;
+          const trRes = await fetchWithTimeout(`/api/v1/sessions/${sid}/transition`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to_state: 'active' }) });
+          if (!trRes.ok) throw new Error(`Worker ${idx} transition HTTP ${trRes.status}`);
+          const marker = `SENTINEL-${sid}-${idx}`;
+          const evRes = await fetchWithTimeout(`/api/v1/sessions/${sid}/events`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event_type: 'sentinel', payload: { marker } }) });
+          const ev = await evRes.json();
+          if (!evRes.ok) throw new Error(`Worker ${idx} event HTTP ${evRes.status}`);
+          const histRes = await fetchWithTimeout(`/api/v1/sessions/${sid}/events`);
+          const hist = await histRes.json();
+          if (!histRes.ok) throw new Error(`Worker ${idx} history HTTP ${histRes.status}`);
+          const foundMarkers = (hist.events || []).map((x) => x.payload && x.payload.marker).filter(Boolean);
+          const isolated = foundMarkers.length === 1 && foundMarkers[0] === marker;
+          await fetchWithTimeout(`/api/v1/sessions/${sid}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+          return { sid, event_id: ev.event_id, count: hist.events_count, isolated };
+        });
+        const results = await Promise.all(workers);
+        const allIsolated = results.every((r) => r.isolated);
+        const uniqueSids = new Set(results.map((r) => r.sid)).size;
+        log(`Concurrent Results (sessions=${results.length}, unique=${uniqueSids}, allIsolated=${allIsolated}):\n${JSON.stringify(results, null, 2)}`);
+      } catch (err) {
+        log(`ERROR: ${err.message}`);
+      }
+    }
+
+    async function runTests() {
+      logBox.innerText = '';
+      log('Executing live pytest suite via POST /api/run-tests (may take ~15-35s)...');
+      testsBadge.textContent = 'TESTS: RUNNING';
+      testsBadge.className = 'badge';
+      try {
+        let res = await fetchWithTimeout('/api/run-tests', { method: 'POST' }, 125000);
+        if (res.status === 405) {
+          res = await fetchWithTimeout('/api/run-tests', {}, 125000);
+        }
+        const data = await res.json();
+        if (!res.ok) {
+          testsBadge.textContent = `TESTS: HTTP ${res.status}`;
+          testsBadge.className = 'badge fail';
+          log(`HTTP ${res.status}: ${JSON.stringify(data)}`);
+          return;
+        }
+        const skipped = data.skipped ?? 0;
+        const warns = data.warnings ?? 0;
+        const exitCode = data.exit_code ?? (data.failures === 0 ? 0 : 1);
+        const passedAll = data.failures === 0 && exitCode === 0;
+        const summary = `Total: ${data.total}, Passed: ${data.passed}, Failed: ${data.failures}, Skipped: ${skipped}, Warnings: ${warns}, Exit: ${exitCode} (${data.duration}s)`;
+        document.getElementById('stat-tests').textContent = summary;
+        testsBadge.textContent = passedAll ? `${data.passed}/${data.total} PASS` : `${data.failures} FAIL`;
+        testsBadge.className = passedAll ? 'badge ok' : 'badge fail';
+        log(data.log || summary);
+      } catch (err) {
+        testsBadge.textContent = 'TESTS: ERROR';
+        testsBadge.className = 'badge fail';
+        log(`ERROR: ${err.message}`);
+      }
+    }
+
+    window.addEventListener('DOMContentLoaded', checkProbes);
   </script>
 </body>
 </html>
