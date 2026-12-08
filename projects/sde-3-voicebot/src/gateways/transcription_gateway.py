@@ -141,9 +141,15 @@ class TranscriptionGateway:
 
     def get_or_create_accumulator(self, session_id: str) -> OrderedSegmentAccumulator:
         """Retrieves or creates the OrderedSegmentAccumulator for a given session."""
-        if session_id not in self._accumulators:
-            self._accumulators[session_id] = OrderedSegmentAccumulator()
-        return self._accumulators[session_id]
+        with self._lock:
+            if session_id not in self._accumulators:
+                self._accumulators[session_id] = OrderedSegmentAccumulator()
+            return self._accumulators[session_id]
+
+    def release_accumulator(self, session_id: str) -> bool:
+        """Releases and removes the segment accumulator associated with a finished session."""
+        with self._lock:
+            return self._accumulators.pop(session_id, None) is not None
 
     def _normalize_audio_chunk(
         self,

@@ -12,24 +12,50 @@ from fastapi import Request
 from src.config import settings
 from src.core.errors import RateLimitExceededError, UnauthorizedError
 
+import json
 logger = logging.getLogger("backend.security")
 
-# Sensitive key names to redact
+# Sensitive key names to redact (including credentials, audio, transcript, screen payloads)
 SENSITIVE_KEY_PATTERNS = re.compile(
-    r"(token|secret|password|key|auth|credential|jwt|bearer|private|cookie)",
+    r"(token|secret|password|key|auth|credential|jwt|bearer|private|cookie|audio|transcript|screen)",
     re.IGNORECASE,
 )
 
-# Sensitive string patterns (like Bearer tokens, long hex keys)
+# Sensitive string patterns (credentials, authorization headers, tokens, and data payloads)
 SENSITIVE_STRING_PATTERNS = [
     (re.compile(r"Bearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), "Bearer [REDACTED]"),
-    (re.compile(r"sk-[A-Za-z0-9]{20,}", re.IGNORECASE), "sk-[REDACTED]"),
-    (re.compile(r"(key|secret|password)\s*[:=]\s*['\"]?[^\s'\"]+['\"]?", re.IGNORECASE), r"\1=[REDACTED]"),
+    (re.compile(r"Basic\s+[A-Za-z0-9+/=]{8,}", re.IGNORECASE), "Basic [REDACTED]"),
+    (re.compile(r"sk-[A-Za-z0-9\-_]{20,}", re.IGNORECASE), "sk-[REDACTED]"),
+    (re.compile(r"(Authorization\s*[:=]\s*['\"]?)(?:Bearer\s+)?[^\s,'\"\\}]+(['\"]?)", re.IGNORECASE), r"\1[REDACTED]\2"),
+    (re.compile(r"(X-API-Key\s*[:=]\s*['\"]?)[^\s,'\"\\}]+(['\"]?)", re.IGNORECASE), r"\1[REDACTED]\2"),
+    (re.compile(r"(\"?(?:api_key|access_token|refresh_token|deepgram_api_key|openai_api_key|anthropic_api_key|backend_api_key|key|secret|password|token|credential|auth)\"?\s*[:=]\s*['\"]?)[^\s,'\"\\}]+(['\"]?)", re.IGNORECASE), r"\1[REDACTED]\2"),
+    (re.compile(r"data:(?:audio|image|video)/[^;]+;base64,[A-Za-z0-9+/=]{10,}", re.IGNORECASE), "data:[REDACTED_PAYLOAD]"),
+    (re.compile(r"(\"?(?:audio|screen|screenshot|transcript)[a-zA-Z0-9_]*\"?\s*[:=]\s*['\"])[^\n'\"\\]+(['\"])", re.IGNORECASE), r"\1[REDACTED]\2"),
 ]
 
 
+def _redact_embedded_json(text: str) -> str:
+    """Finds and redacts embedded JSON objects or arrays inside a larger log string."""
+    idx = text.find("{")
+    if idx == -1:
+        return text
+    prefix = text[:idx]
+    candidate = text[idx:].strip()
+    if candidate.endswith("}"):
+        try:
+            parsed = json.loads(candidate)
+            return prefix + json.dumps(redact_sensitive_data(parsed))
+        except Exception:
+            pass
+    return text
+
+
 def redact_sensitive_data(data: Any) -> Any:
-    """Recursively redacts sensitive keys and values from dictionaries, lists, or strings."""
+    """Recursively redacts sensitive keys and values from dictionaries, lists, or strings.
+    
+    Guarantees that credentials, authorization headers, tokens, audio, transcript,
+    and screen payloads are scrubbed from log and telemetry outputs.
+    """
     if data is None:
         return None
 
@@ -45,8 +71,21 @@ def redact_sensitive_data(data: Any) -> Any:
     if isinstance(data, list):
         return [redact_sensitive_data(item) for item in data]
 
+    if isinstance(data, tuple):
+        return tuple(redact_sensitive_data(item) for item in data)
+
     if isinstance(data, str):
-        result = data
+        # Attempt JSON decoding for embedded structured payloads
+        stripped = data.strip()
+        if (stripped.startswith("{") and stripped.endswith("}")) or (stripped.startswith("[") and stripped.endswith("]")):
+            try:
+                parsed = json.loads(stripped)
+                redacted_obj = redact_sensitive_data(parsed)
+                return json.dumps(redacted_obj)
+            except Exception:
+                pass
+
+        result = _redact_embedded_json(data)
         for pattern, replacement in SENSITIVE_STRING_PATTERNS:
             result = pattern.sub(replacement, result)
         return result
@@ -96,12 +135,12 @@ def validate_local_authorization(request: Request) -> bool:
         clean_auth = auth_header.strip()
         if clean_auth.lower().startswith("bearer "):
             token = clean_auth[7:].strip()
-            if token in (expected_key, DEFAULT_LOCAL_KEY):
+            if token and token in (expected_key, DEFAULT_LOCAL_KEY):
                 return True
-            raise UnauthorizedError(
-                message="Invalid Bearer token provided for local authorization boundary.",
-                details={"header": "Authorization"},
-            )
+        raise UnauthorizedError(
+            message="Invalid or malformed Authorization header provided for local authorization boundary.",
+            details={"header": "Authorization"},
+        )
 
     # 3. Check client host boundary
     client_host = request.client.host if request.client else "testclient"

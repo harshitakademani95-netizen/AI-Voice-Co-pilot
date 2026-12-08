@@ -4,7 +4,7 @@ import logging
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import settings
 from src.core.idempotency import idempotency_manager
@@ -16,6 +16,7 @@ from src.core.errors import (
     SessionValidationError,
     TranscriptionGatewayError,
 )
+from src.models.error import openapi_error_responses
 from src.gateways.schemas import (
     AudioProcessRequest,
     SessionAudioIngestRequest,
@@ -117,6 +118,23 @@ def _parse_audio_format(fmt_str: str, sample_rate: int = 16000) -> AudioFormat:
 @router.get(
     "/gateways/status",
     summary="Get status and telemetry for audio, transcription, and session integration",
+    responses={
+        200: {
+            "description": "Gateway telemetry and subsystem health metrics.",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "audio_gateway": {"gateway": "AudioGateway", "is_available": True, "circuit_state": "CLOSED"},
+                        "transcription_gateway": {"gateway": "TranscriptionGateway", "is_available": True, "circuit_state": "CLOSED"},
+                        "reasoning_gateway": {"gateway": "ReasoningGateway", "is_available": True},
+                        "workflow_gateway": {"gateway": "WorkflowGateway", "is_available": True},
+                        "health": {"status": "healthy"},
+                    }
+                }
+            },
+        },
+        **openapi_error_responses(401, 503),
+    },
 )
 async def get_gateways_status() -> Dict[str, Any]:
     """Returns telemetry and operational status for all backend gateways."""
@@ -128,6 +146,29 @@ async def get_gateways_status() -> Dict[str, Any]:
     "/audio/process",
     summary="Process and chunk raw audio data",
     status_code=status.HTTP_200_OK,
+    responses={
+        200: {
+            "description": "Audio payload validated and segmented into ordered chunks.",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "status": "success",
+                        "chunks_count": 1,
+                        "chunks": [
+                            {
+                                "sequence_id": 0,
+                                "duration_ms": 20.0,
+                                "format": {"sample_rate": 16000, "channels": 1, "encoding": "pcm_s16le"},
+                                "is_final": True,
+                                "byte_length": 640,
+                            }
+                        ],
+                    }
+                }
+            },
+        },
+        **openapi_error_responses(400, 401, 413, 415, 422),
+    },
 )
 async def process_audio(payload: AudioProcessRequest) -> Dict[str, Any]:
     """Validates and chunks incoming raw audio using the Audio Gateway."""
@@ -167,6 +208,27 @@ async def process_audio(payload: AudioProcessRequest) -> Dict[str, Any]:
     "/transcription/process",
     summary="Transcribe audio chunk via Transcription Gateway",
     status_code=status.HTTP_200_OK,
+    responses={
+        200: {
+            "description": "Transcription events generated from submitted audio payload.",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "status": "success",
+                        "events_count": 1,
+                        "events": [
+                            {
+                                "event_type": "final",
+                                "sequence_number": 1,
+                                "segment": {"text": "Check server status", "is_final": True, "confidence": 0.96},
+                            }
+                        ],
+                    }
+                }
+            },
+        },
+        **openapi_error_responses(400, 401, 413, 415, 422, 503),
+    },
 )
 async def process_transcription(payload: TranscriptionProcessRequest) -> Dict[str, Any]:
     """Transcribes an audio chunk using the Transcription Gateway."""
@@ -202,6 +264,24 @@ async def process_transcription(payload: TranscriptionProcessRequest) -> Dict[st
     "/sessions/{session_id}/audio",
     summary="Ingest audio directly into a session",
     status_code=status.HTTP_200_OK,
+    responses={
+        200: {
+            "description": "Audio chunked, transcribed, and published to session events.",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "session_id": "session-a1b2c3d4",
+                        "status": "success",
+                        "chunks_processed": 1,
+                        "events_count": 1,
+                        "transcript_events": [],
+                        "full_transcript": "Explain this python error",
+                    }
+                }
+            },
+        },
+        **openapi_error_responses(400, 401, 404, 409, 413, 415, 422),
+    },
 )
 async def ingest_session_audio(
     session_id: str,
@@ -257,6 +337,25 @@ async def ingest_session_audio(
     "/sessions/{session_id}/transcript",
     summary="Retrieve accumulated transcript for a session",
     status_code=status.HTTP_200_OK,
+    responses={
+        200: {
+            "description": "Accumulated full transcript and segments for the session.",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "session_id": "session-a1b2c3d4",
+                        "full_transcript": "Explain this python error",
+                        "segments": [
+                            {"text": "Explain this python error", "start_time": 0.0, "end_time": 1.2, "confidence": 0.98, "is_final": True}
+                        ],
+                        "chunks_processed": 3,
+                        "last_updated": "2026-11-29T22:00:00+00:00",
+                    }
+                }
+            },
+        },
+        **openapi_error_responses(401, 404),
+    },
 )
 async def get_session_transcript(
     session_id: str,
@@ -313,13 +412,31 @@ async def get_session_transcript(
 
 
 class PipelineProcessRequest(BaseModel):
-    session_id: Optional[str] = None
-    audio_base64: Optional[str] = None
-    user_query: Optional[str] = None
-    format: str = "linear16"
-    sample_rate: int = 16000
-    prompt_version: str = "v1.0.0"
-    context_items: Optional[List[Dict[str, Any]]] = None
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "session_id": "sess-prod-001",
+                "audio_base64": "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=",
+                "user_query": "Explain the python exception shown in terminal",
+                "format": "linear16",
+                "sample_rate": 16000,
+                "prompt_version": "v1.0.0",
+                "context_items": [],
+            }
+        }
+    )
+
+    session_id: Optional[str] = Field(default=None, description="Session identifier")
+    audio_base64: Optional[str] = Field(default=None, description="Base64-encoded raw audio data")
+    user_query: Optional[str] = Field(default=None, description="User instruction or question")
+    format: str = Field(default="linear16", description="Audio encoding format")
+    sample_rate: int = Field(default=16000, description="Audio sampling rate in Hz")
+    prompt_version: str = Field(
+        default="v1.0.0",
+        pattern=r"^v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$",
+        description="Prompt template version (semantic version e.g. v1.0.0)",
+    )
+    context_items: Optional[List[Dict[str, Any]]] = Field(default=None, description="Context items for reasoning")
 
 
 def _execute_pipeline_core(
@@ -358,6 +475,25 @@ def _execute_pipeline_core(
     "/sessions/{session_id}/pipeline",
     summary="Execute full end-to-end pipeline: Audio -> STT -> Reasoning -> Workflow Policy",
     status_code=status.HTTP_200_OK,
+    responses={
+        200: {
+            "description": "End-to-end audio, transcription, reasoning, and workflow result.",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "session_id": "session-a1b2c3d4",
+                        "status": "success",
+                        "chunks_processed": 1,
+                        "reasoning": {"intent": "explain_error", "risk_level": "A", "confidence": 0.94},
+                        "workflow": {"policy_evaluated": True, "requires_approval": False, "approval_id": None},
+                        "final_response": "The port is already bound by another process.",
+                        "events_recorded": 3,
+                    }
+                }
+            },
+        },
+        **openapi_error_responses(400, 401, 404, 409, 413, 415, 422),
+    },
 )
 async def process_pipeline_session(
     session_id: str,
@@ -372,6 +508,25 @@ async def process_pipeline_session(
     "/pipeline/process",
     summary="Execute full end-to-end pipeline via request body",
     status_code=status.HTTP_200_OK,
+    responses={
+        200: {
+            "description": "End-to-end pipeline execution result for session_id in body.",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "session_id": "sess-prod-001",
+                        "status": "success",
+                        "chunks_processed": 1,
+                        "reasoning": {"intent": "explain_error", "risk_level": "A", "confidence": 0.94},
+                        "workflow": {"policy_evaluated": True, "requires_approval": False, "approval_id": None},
+                        "final_response": "The port is already bound by another process.",
+                        "events_recorded": 3,
+                    }
+                }
+            },
+        },
+        **openapi_error_responses(400, 401, 413, 415, 422),
+    },
 )
 async def process_pipeline_alias(
     payload: PipelineProcessRequest,

@@ -1,3 +1,6 @@
+
+
+
 // ==========================================================================
 // AI Voice Co-Pilot: Workstream W3 Client Controller
 // ==========================================================================
@@ -69,7 +72,7 @@ function setupEventListeners() {
           audio_base64: base64Audio,
           format: 'linear16',
           is_last: true,
-          session_id: 'session-voice-user'
+          session_id: 'session-voice-' + Date.now()
         })
       });
 
@@ -322,7 +325,7 @@ async function executePipeline() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        session_id: 'session-e2e-pipeline',
+        session_id: 'session-e2e-' + Date.now(),
         user_query: query || scenario.default_query || 'Check active tasks and compile report',
         audio_base64: base64Audio,
         format: 'linear16',
@@ -337,7 +340,7 @@ async function executePipeline() {
       try {
         const errJson = await res.json();
         if (errJson && errJson.error) errorMsg = errJson.error.message || JSON.stringify(errJson.error);
-      } catch (_) {}
+      } catch (_) { }
       renderErrorResult(errorMsg);
       showToast("Pipeline failed: " + errorMsg, "danger");
       return;
@@ -408,7 +411,7 @@ function renderPipelineResult(data) {
   const gateBanner = document.getElementById('approval-gate-banner');
   if (data.status === 'requires_approval') {
     gateBanner.classList.remove('hidden');
-    document.getElementById('gate-message').textContent = 
+    document.getElementById('gate-message').textContent =
       `Pipeline action requires human confirmation. Approval ID: ${data.approval_id || 'pending'}.`;
   } else {
     gateBanner.classList.add('hidden');
@@ -518,7 +521,7 @@ async function executeReasoning() {
         try {
           const txt = await res.text();
           if (txt) errorMsg = txt;
-        } catch (_) {}
+        } catch (_) { }
       }
       renderErrorResult(errorMsg);
       showToast("Reasoning request failed: " + errorMsg, "danger");
@@ -606,7 +609,7 @@ function renderReasoningResult(result) {
   const gateBanner = document.getElementById('approval-gate-banner');
   if (result.requires_approval) {
     gateBanner.classList.remove('hidden');
-    document.getElementById('gate-message').textContent = 
+    document.getElementById('gate-message').textContent =
       `Action '${result.action_type || 'unnamed'}' requires human confirmation. Risk Category: ${result.risk_level}.`;
     announceToA11y(`Safety warning: Action ${result.action_type || 'unnamed'} requires human confirmation.`);
   } else {
@@ -663,7 +666,7 @@ async function updatePromptPreview(query, items) {
       try {
         const errJson = await res.json();
         if (errJson && errJson.error) errMsg = errJson.error;
-      } catch (_) {}
+      } catch (_) { }
       document.getElementById('raw-prompt-preview').textContent = `[Prompt Preview Unavailable: ${errMsg}]`;
       return;
     }

@@ -38,11 +38,28 @@ except ImportError:
 
 @pytest.fixture(autouse=True)
 def short_stream_timeout(request, monkeypatch):
-    """Sets short STREAM_TIMEOUT_SECONDS for Week 2 streaming tests so idle streams close promptly."""
+    """Sets short STREAM_TIMEOUT_SECONDS for streaming tests so idle streams close promptly."""
     fspath = getattr(request.node, "fspath", None)
     test_path = str(fspath) if fspath else ""
-    if "week2" in test_path or "sessions" in test_path:
+    if any(tag in test_path for tag in ("week2", "week4", "sessions", "reconnect", "concurrency", "malformed")):
         monkeypatch.setenv("STREAM_TIMEOUT_SECONDS", "1")
+
+
+@pytest.fixture(autouse=True)
+def bounded_test_watchdog(request):
+    """Provides a lightweight 10-second duration check when pytest-timeout is not installed locally."""
+    import time
+
+    marker = request.node.get_closest_marker("timeout")
+    limit_sec = float(marker.args[0]) if marker and marker.args else 10.0
+    started = time.monotonic()
+    yield
+    elapsed = time.monotonic() - started
+    try:
+        import pytest_timeout  # noqa: F401
+    except ImportError:
+        if elapsed > limit_sec:
+            pytest.fail(f"Test '{request.node.nodeid}' exceeded {limit_sec}s timeout bound ({elapsed:.2f}s).")
 
 
 @pytest.fixture(autouse=True)

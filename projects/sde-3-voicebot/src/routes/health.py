@@ -14,6 +14,10 @@ router = APIRouter(tags=["Health & Readiness"])
     response_model=HealthResponse,
     summary="Health probe",
     description="Returns aggregated service vitality across backend and gateway subsystems.",
+    responses={
+        200: {"description": "Service is healthy and operational."},
+        503: {"model": HealthResponse, "description": "Service is degraded or unhealthy."},
+    },
 )
 async def get_health() -> HealthResponse:
     """Returns basic service health status with optional module aggregation."""
@@ -40,6 +44,10 @@ async def get_health() -> HealthResponse:
     response_model=ReadinessResponse,
     summary="Readiness probe",
     description="Validates that internal in-memory repository, settings, and all four modules are healthy.",
+    responses={
+        200: {"description": "Service is ready to handle traffic."},
+        503: {"model": ReadinessResponse, "description": "Service unavailable - one or more subsystems are unhealthy."},
+    },
 )
 async def get_readiness() -> JSONResponse:
     """Returns readiness check indicating if the server and all subsystems can accept requests."""

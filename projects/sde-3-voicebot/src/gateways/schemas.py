@@ -1,10 +1,22 @@
 """Pydantic schemas for Gateway API requests and responses."""
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AudioProcessRequest(BaseModel):
     """Request payload for processing and chunking raw audio."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "audio_base64": "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=",
+                "format": "LINEAR16",
+                "sample_rate": 16000,
+                "chunk_duration_ms": 20.0,
+                "is_last": False,
+            }
+        }
+    )
 
     audio_base64: Optional[str] = Field(
         default=None,
@@ -18,6 +30,17 @@ class AudioProcessRequest(BaseModel):
 
 class TranscriptionProcessRequest(BaseModel):
     """Request payload for transcribing audio via Transcription Gateway."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "audio_base64": "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=",
+                "session_id": "sess-prod-001",
+                "format": "LINEAR16",
+                "is_last": True,
+            }
+        }
+    )
 
     audio_base64: Optional[str] = Field(
         default=None,
@@ -33,6 +56,17 @@ class TranscriptionProcessRequest(BaseModel):
 
 class SessionAudioIngestRequest(BaseModel):
     """Request payload for ingesting audio into an active session."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "audio_base64": "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=",
+                "format": "LINEAR16",
+                "is_last": False,
+                "correlation_id": "corr-uuid-1234",
+            }
+        }
+    )
 
     audio_base64: Optional[str] = Field(
         default=None,

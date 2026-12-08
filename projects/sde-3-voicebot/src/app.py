@@ -13,6 +13,7 @@ if str(_project_root) not in sys.path:
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -47,16 +48,23 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
         version=settings.version,
-        description="AI Voice Co-Pilot Backend & Full Week 3 Gateways Integration",
+        description="AI Voice Co-Pilot Backend — Week 4 Hardened Sessions, Gateways, Security & SSE Streaming",
         docs_url="/docs",
         redoc_url="/redoc",
     )
 
-    # 1. Register Middlewares (LIFO order: RequestCorrelationMiddleware runs first)
+    # 1. Register Middlewares (LIFO order: CORSMiddleware / RequestCorrelationMiddleware outermost)
     app.add_middleware(PayloadSizeLimitMiddleware)
     app.add_middleware(RateLimitMiddleware)
     app.add_middleware(LocalAuthorizationMiddleware)
     app.add_middleware(RequestCorrelationMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://127.0.0.1:8000", "http://localhost:8000", "null"],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+        allow_headers=["*"],
+    )
 
     # 2. Register exception handlers for typed error envelopes
     app.add_exception_handler(AppError, app_error_handler)
@@ -94,6 +102,44 @@ def create_app() -> FastAPI:
     @app.get("/", include_in_schema=False)
     async def root_redirect():
         return RedirectResponse(url="/ui/")
+
+    from fastapi.openapi.utils import get_openapi
+
+    def custom_openapi():
+        if app.openapi_schema:
+            return app.openapi_schema
+        schema = get_openapi(
+            title=app.title,
+            version=app.version,
+            description=app.description,
+            routes=app.routes,
+        )
+        components = schema.setdefault("components", {})
+        security_schemes = components.setdefault("securitySchemes", {})
+        security_schemes["ApiKeyHeader"] = {
+            "type": "apiKey",
+            "in": "header",
+            "name": "X-API-Key",
+            "description": "Local authorization key header (optional in local mock_mode; required outside localhost or when strict auth is enabled).",
+        }
+        security_schemes["BearerAuth"] = {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "Bearer token authorization header matching BACKEND_API_KEY.",
+        }
+
+        exempt_prefixes = ("/health", "/ready", "/api/v1/health", "/api/v1/ready", "/docs", "/redoc", "/openapi.json")
+        for path, methods in schema.get("paths", {}).items():
+            if path in exempt_prefixes or path == "/":
+                continue
+            for method_name, op in methods.items():
+                if method_name.lower() in ("get", "post", "put", "delete", "patch") and isinstance(op, dict):
+                    op.setdefault("security", [{"ApiKeyHeader": []}, {"BearerAuth": []}, {}])
+
+        app.openapi_schema = schema
+        return app.openapi_schema
+
+    app.openapi = custom_openapi
 
     return app
 

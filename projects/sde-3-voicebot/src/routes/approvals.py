@@ -12,6 +12,7 @@ from src.models.approval import (
     ToolExecuteRequest,
     ToolExecuteResponse,
 )
+from src.models.error import openapi_error_responses
 from src.repositories.approval_repository import approval_repository
 from src.repositories.session_repository import session_repository
 
@@ -26,6 +27,7 @@ SENSITIVE_TOOLS = {"move_files", "delete_files", "controlled_file_ops", "archive
     response_model=ApprovalRecord,
     status_code=status.HTTP_201_CREATED,
     summary="Create a pending action approval request",
+    responses=openapi_error_responses(400, 404, 422),
 )
 async def create_approval_request(body: ApprovalRequestCreate) -> ApprovalRecord:
     # Verify session exists
@@ -43,6 +45,7 @@ async def create_approval_request(body: ApprovalRequestCreate) -> ApprovalRecord
     "/approvals/{approval_id}",
     response_model=ApprovalRecord,
     summary="Get approval request status",
+    responses=openapi_error_responses(404),
 )
 async def get_approval(approval_id: str) -> ApprovalRecord:
     rec = approval_repository.get(approval_id)
@@ -58,6 +61,7 @@ async def get_approval(approval_id: str) -> ApprovalRecord:
     "/approvals/{approval_id}/approve",
     response_model=ApprovalRecord,
     summary="Approve pending tool action",
+    responses=openapi_error_responses(404, 409, 422),
 )
 async def approve_action(
     approval_id: str,
@@ -86,6 +90,7 @@ async def approve_action(
     "/approvals/{approval_id}/reject",
     response_model=ApprovalRecord,
     summary="Reject pending tool action",
+    responses=openapi_error_responses(404, 409, 422),
 )
 async def reject_action(
     approval_id: str,
@@ -113,6 +118,29 @@ async def reject_action(
 @router.get(
     "/approvals/{approval_id}/audit",
     summary="Get audit logs for approval request",
+    responses={
+        200: {
+            "description": "Ordered audit records for the approval request.",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "approval_id": "appr-a1b2c3d4",
+                        "audit_records": [
+                            {
+                                "event": "approval_created",
+                                "approval_id": "appr-a1b2c3d4",
+                                "session_id": "session-a1b2c3d4",
+                                "action_type": "move_files",
+                                "risk_level": "C",
+                                "timestamp": "2026-11-29T20:00:00Z",
+                            }
+                        ],
+                    }
+                }
+            },
+        },
+        **openapi_error_responses(401, 404),
+    },
 )
 async def get_approval_audit(approval_id: str):
     rec = approval_repository.get(approval_id)
@@ -127,6 +155,7 @@ async def get_approval_audit(approval_id: str):
     response_model=ToolExecuteResponse,
     summary="Controlled Tool Execution API",
     description="Executes a sandboxed tool operation under strict permission gating (docs/api-contracts/tools-execute.md).",
+    responses=openapi_error_responses(400, 403, 404, 422),
 )
 async def execute_tool(body: ToolExecuteRequest) -> ToolExecuteResponse:
     # 1. Verify session exists
