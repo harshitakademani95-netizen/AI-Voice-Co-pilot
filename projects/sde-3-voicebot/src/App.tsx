@@ -234,11 +234,18 @@ export const App: React.FC = () => {
           <MicrophoneControl
             permission={mic.permission}
             activity={mic.activity}
+            captureState={mic.captureState}
             isMuted={mic.isMuted}
             onRequestPermission={(grant) => mic.requestPermission(grant)}
             onToggleMute={mic.toggleMute}
-            onStartListening={mic.startListening}
-            onStopListening={mic.stopListening}
+            onStartListening={() => {
+              mic.startListening();
+              void mic.syncCaptureState(session.sessionId);
+            }}
+            onStopListening={() => {
+              mic.stopListening();
+              void mic.syncCaptureState(session.sessionId);
+            }}
             onInterruptAi={mic.interruptAi}
             onTestVoiceInput={handleSimulateVoiceInput}
           />

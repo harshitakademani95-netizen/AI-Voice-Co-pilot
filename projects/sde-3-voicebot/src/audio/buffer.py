@@ -153,6 +153,15 @@ class BoundedAudioBuffer:
             return len(self._queue)
 
     @property
+    def size(self) -> int:
+        """Alias for current_size."""
+        return self.current_size
+
+    def __len__(self) -> int:
+        """Return number of items in buffer."""
+        return self.current_size
+
+    @property
     def is_empty(self) -> bool:
         """True if the buffer holds no chunks."""
         with self._lock:

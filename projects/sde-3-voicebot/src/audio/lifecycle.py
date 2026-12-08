@@ -43,6 +43,20 @@ class AudioLifecycleState(str, Enum):
     ERROR = "ERROR"
 
 
+class AudioCaptureIndicatorState(str, Enum):
+    """
+    Standardized visual and API capture indicator states (Week 4, D22).
+    Mapped strictly to the underlying AudioLifecycleState:
+    - RECORDING: actively capturing audio frames (RUNNING)
+    - PAUSED: capture suspended temporarily (PAUSED)
+    - STOPPED: capture inactive, stopped, uninitialized, or in an error state
+    """
+
+    RECORDING = "RECORDING"
+    PAUSED = "PAUSED"
+    STOPPED = "STOPPED"
+
+
 class AudioLifecycleController:
     """
     Coordinates audio device lifecycle, state transitions, and safe capture execution.
@@ -94,6 +108,22 @@ class AudioLifecycleController:
     def state(self) -> AudioLifecycleState:
         """Current lifecycle state."""
         return self._state
+
+    @property
+    def capture_state(self) -> AudioCaptureIndicatorState:
+        """
+        Derives the high-level capture indicator state from the underlying lifecycle.
+        Guarantees:
+        - RUNNING -> RECORDING
+        - PAUSED -> PAUSED
+        - IDLE, STARTING, STOPPING, STOPPED, ERROR -> STOPPED
+        Never displays RECORDING when capture is inactive or in an error state.
+        """
+        if self._state == AudioLifecycleState.RUNNING:
+            return AudioCaptureIndicatorState.RECORDING
+        if self._state == AudioLifecycleState.PAUSED:
+            return AudioCaptureIndicatorState.PAUSED
+        return AudioCaptureIndicatorState.STOPPED
 
     @property
     def last_error(self) -> Optional[AudioError]:

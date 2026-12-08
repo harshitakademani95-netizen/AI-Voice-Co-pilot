@@ -44,7 +44,24 @@ from src.audio.device import (
     AudioPermissionState,
     MockAudioDevice,
 )
+from src.audio.fixtures import (
+    create_normal_audio_fixture,
+    create_long_duration_audio_fixture,
+    create_silence_fixture,
+    create_noise_burst_fixture,
+    create_sequence_gap_fixture,
+    create_duplicate_chunk_fixture,
+    create_device_disconnect_fixture,
+    create_successful_reconnection_fixture,
+    create_failed_reconnection_fixture,
+    create_no_device_available_fixture,
+    create_permission_denied_fixture,
+    create_cancellation_fixture,
+    create_speech_transitions_fixture,
+    create_buffer_overflow_fixture,
+)
 from src.audio.lifecycle import (
+    AudioCaptureIndicatorState,
     AudioLifecycleController,
     AudioLifecycleState,
 )
@@ -91,6 +108,7 @@ __all__ = [
     # Week 2 - Lifecycle
     "AudioLifecycleState",
     "AudioLifecycleController",
+    "AudioCaptureIndicatorState",
     # Week 2 - VAD
     "VADEventType",
     "VADConfig",
@@ -112,4 +130,19 @@ __all__ = [
     "AudioEvent",
     "AudioEventType",
     "AudioTranscriptionBridge",
+    # Week 4 - Regression Fixtures (D28-D29)
+    "create_normal_audio_fixture",
+    "create_long_duration_audio_fixture",
+    "create_silence_fixture",
+    "create_noise_burst_fixture",
+    "create_sequence_gap_fixture",
+    "create_duplicate_chunk_fixture",
+    "create_device_disconnect_fixture",
+    "create_successful_reconnection_fixture",
+    "create_failed_reconnection_fixture",
+    "create_no_device_available_fixture",
+    "create_permission_denied_fixture",
+    "create_cancellation_fixture",
+    "create_speech_transitions_fixture",
+    "create_buffer_overflow_fixture",
 ]

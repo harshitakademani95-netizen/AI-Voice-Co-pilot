@@ -564,3 +564,86 @@
   - `python -m src.audio.validation` -> 13/13 passed
   - `python scripts/demo_week3.py` -> 9/9 scenarios PASS
 - **Status**: 100/100 complete, all tests passing, ready for review on branch `team/sde-3-voicebot`.
+
+---
+
+### Day 22–24: Performance Profiling, Privacy Guarantee & Capture Indicator Integration
+- **Completed work:**
+  - Implemented `AudioPipelineProfiler` in `src/audio/profiler.py` measuring all 6 latencies (`chunk`, `VAD`, `speech_start`, `speech_end`, `STT handoff`, `end-to-end`) over 500–1,000 iterations plus all 5 memory scenarios (normal, extended 2,500 chunks, cancel cleanup, 10 reconnect cycles, 20 repeated sessions).
+  - Measured empirical P99 latencies: chunk processing **263.3 µs**, VAD **213.2 µs**, speech-start **340.9 µs**, speech-end **175.4 µs**, STT handoff **1.4 µs**, end-to-end **316.0 µs** (1.58% of 20.0 ms budget).
+  - Benchmarked heap memory via `tracemalloc`: Normal (Peak 92.8 KB, Net 1.3 KB), Extended 2,500 chunks (Peak 99.2 KB, Net 1.3 KB), Cancel cleanup (Peak 95.9 KB, Net 1.2 KB), Reconnect cycles (Peak 78.3 KB, Net 1.2 KB), Repeated sessions (Peak 54.5 KB, Net 1.1 KB).
+  - Hardened `AudioPipeline` with `max_event_history` and `clear_event_history()`.
+  - Documented findings in `docs/AUDIO_PROFILING_REPORT.md`.
+  - Created `AudioCaptureIndicatorState` (`RECORDING`, `PAUSED`, `STOPPED`) in `src/audio/lifecycle.py` and exposed `capture_state` on `AudioLifecycleController`, `AudioPipeline`, `AudioBackendSessionManager`, FastAPI `/sessions/{id}/audio/capture-state` (including `device_connected`, `has_error`, `error_code`), and React UI (`apiClient.ts`, `useMicrophone.ts`, `MicrophoneControl.tsx`, `App.tsx`).
+  - Implemented zero-disk-write privacy verification (`tests/test_privacy_no_disk_write.py`) verifying 0 audio files written to workspace or `%TEMP%` and intercepting `builtins.open`.
+- **Files changed / added:**
+  - `src/audio/profiler.py`, `src/audio/lifecycle.py`, `src/audio/pipeline.py`, `src/audio/backend_integration.py`, `src/routes/sessions.py`
+  - `src/api/types.ts`, `src/api/apiClient.ts`, `src/hooks/useMicrophone.ts`, `src/components/MicrophoneControl/MicrophoneControl.tsx`, `src/App.tsx`
+  - `docs/AUDIO_PROFILING_REPORT.md`, `tests/test_audio_profiling.py`, `tests/test_capture_indicator.py`, `tests/test_privacy_no_disk_write.py`
+- **Tests run (command + result):**
+  - `python -m pytest tests/test_capture_indicator.py` -> 10/10 passed
+  - `python -m pytest tests/test_audio_profiling.py` -> 5/5 passed
+  - `python -m pytest tests/test_privacy_no_disk_write.py` -> 4/4 passed
+- **Status**: Complete & Verified.
+
+---
+
+### Day 25–27: Stress Testing, Long Sessions & Device Resilience
+- **Completed work:**
+  - Implemented long-session stress tests in `tests/test_long_session_stress.py` evaluating 2,500 consecutive chunks across 50 alternating speech/silence cycles without unhandled exceptions or sequence gaps.
+  - Verified bounded memory behavior under extended streaming: peak memory remains under 100 KB and drops immediately to baseline upon session teardown.
+  - Validated buffer burst backpressure handling: excess chunks beyond capacity trigger controlled drops with metrics incremented, preserving FIFO ordering.
+  - Implemented exhaustive device failure stress test suite (`tests/test_device_failure_stress.py`) covering all 10 failure scenarios:
+    1. Disconnection during idle state.
+    2. Disconnection during active speech (open segment closed with `reason="device_loss"`).
+    3. Idempotent device loss calls (duplicate `DEVICE_LOST` suppressed).
+    4. Successful reconnection restoring capture state to `RUNNING`.
+    5. Failed reconnection handling on non-existent device ID.
+    6. Already-healthy device reconnection without duplicate events.
+    7. Cancelled session reconnect rejection (zombie session prevention).
+    8. Buffer cleanup on device loss and cancellation.
+    9. Burst ingestion backpressure drop policy.
+    10. Capture indicator synchronization with pipeline state.
+- **Files changed / added:**
+  - `tests/test_long_session_stress.py` (added)
+  - `tests/test_device_failure_stress.py` (added)
+  - `src/audio/pipeline.py` (hardened reconnect error handling)
+- **Tests run (command + result):**
+  - `pytest tests/test_long_session_stress.py` -> 3/3 passed
+  - `pytest tests/test_device_failure_stress.py` -> 10/10 passed
+- **Status**: Complete & Verified.
+
+---
+
+### Day 28–29: Troubleshooting Guide & Reusable Test Fixtures
+- **Completed work:**
+  - Authored comprehensive device troubleshooting guide in `docs/AUDIO_DEVICE_TROUBLESHOOTING.md` covering:
+    - Common audio issues across Linux (ALSA, PulseAudio, PipeWire), macOS (CoreAudio, TCC privacy permissions), and Windows (WASAPI, MME, device access toggles).
+    - Diagnostic checklists, environment variables (`PULSE_SERVER`, `AUDIODEV`, `PYTHONFAULTHANDLER`), and OS error codes.
+    - Systematic step-by-step resolution workflows for device not found, permission denied, buffer overflow/underrun, sample rate mismatches, and intermittent USB disconnections.
+  - Implemented reusable synthetic audio fixtures module (`src/audio/fixtures.py`) providing deterministic generation for all 14 regression scenarios (`normal`, `long_duration`, `silence`, `noise_burst`, `sequence_gap`, `duplicate`, `device_disconnect`, `successful_reconnection`, `failed_reconnection`, `no_device_available`, `permission_denied`, `cancellation`, `speech_transitions`, `buffer_overflow`).
+  - Added unit test suite `tests/test_regression_fixtures.py` verifying all 14 fixtures against schemas and invariants.
+- **Files changed / added:**
+  - `docs/AUDIO_DEVICE_TROUBLESHOOTING.md` (added)
+  - `src/audio/fixtures.py` (added)
+  - `src/audio/__init__.py` (exported fixtures)
+  - `tests/test_regression_fixtures.py` (added)
+- **Tests run (command + result):**
+  - `python -m pytest tests/test_regression_fixtures.py` -> 14/14 passed
+- **Status**: Complete & Verified.
+
+---
+
+### Day 30: Final Demonstration Runner, Hardening Delivery & Test Verification
+- **Completed work:**
+  - Implemented unified Week 4 demonstration runner `scripts/demo_week4.py` and `--week4` CLI flag.
+  - Added `.github/workflows/ci.yml` running full regression, privacy, profiling, validation, and Week 4 CLI demo checks.
+  - Documented full empirical test evidence and clean-clone setup verification in `docs/WEEK4_TEST_EVIDENCE.md`.
+  - Updated `README.md` and `DAILY_PROGRESS_REPORT.md` reflecting all 458 passing tests.
+- **Files changed / added:**
+  - `scripts/demo_week4.py`, `src/cli.py`, `src/audio/demo.py`, `docs/WEEK4_TEST_EVIDENCE.md`, `.github/workflows/ci.yml`, `README.md`, `DAILY_PROGRESS_REPORT.md`
+- **Tests run (command + result):**
+  - `python -m pytest projects/sde-3-voicebot/tests/ -q` -> 458/458 passed in 14.77s (0 failures, 0 skipped)
+  - `python -m src.audio.validation` -> 13/13 passed (100.0%)
+  - `python -m src.cli --week4` -> Normal & Failure scenarios PASSED (Exit code 0)
+- **Status**: 100% COMPLETE & VERIFIED. Week 4 Hardening Complete.

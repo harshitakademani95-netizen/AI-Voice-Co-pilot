@@ -1,11 +1,16 @@
 import React from 'react';
 import { Mic, MicOff, Volume2, Square, AlertOctagon, CheckCircle2, ShieldAlert } from 'lucide-react';
-import { MicrophonePermissionState, MicrophoneActivityState } from '../../api/types';
+import {
+  AudioCaptureIndicatorState,
+  MicrophonePermissionState,
+  MicrophoneActivityState,
+} from '../../api/types';
 import './MicrophoneControl.css';
 
 interface MicrophoneControlProps {
   permission: MicrophonePermissionState;
   activity: MicrophoneActivityState;
+  captureState?: AudioCaptureIndicatorState;
   isMuted: boolean;
   onRequestPermission: (grantOrDeny?: boolean) => void;
   onToggleMute: () => void;
@@ -18,6 +23,7 @@ interface MicrophoneControlProps {
 export const MicrophoneControl: React.FC<MicrophoneControlProps> = ({
   permission,
   activity,
+  captureState = 'STOPPED',
   isMuted,
   onRequestPermission,
   onToggleMute,
@@ -59,6 +65,14 @@ export const MicrophoneControl: React.FC<MicrophoneControlProps> = ({
             <ShieldAlert size={13} aria-hidden="true" />
           )}
           <span>{permission}</span>
+        </span>
+        <span
+          data-testid="capture-indicator"
+          className="mic-permission-badge"
+          role="status"
+          aria-label={`Backend capture state is ${captureState}`}
+        >
+          <span>{captureState}</span>
         </span>
       </div>
 

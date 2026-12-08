@@ -1,10 +1,17 @@
 import { useState, useCallback } from 'react';
-import { MicrophonePermissionState, MicrophoneActivityState } from '../api/types';
+import {
+  AudioCaptureIndicatorState,
+  MicrophonePermissionState,
+  MicrophoneActivityState,
+} from '../api/types';
+import { apiClient } from '../api/apiClient';
 
 export interface UseMicrophoneReturn {
   permission: MicrophonePermissionState;
   activity: MicrophoneActivityState;
+  captureState: AudioCaptureIndicatorState;
   isMuted: boolean;
+  syncCaptureState: (sessionId: string) => Promise<AudioCaptureIndicatorState>;
   requestPermission: (grantOrDeny?: boolean) => Promise<boolean>;
   setPermission: (perm: MicrophonePermissionState) => void;
   toggleMute: () => void;
@@ -22,7 +29,19 @@ export const useMicrophone = (
 ): UseMicrophoneReturn => {
   const [permission, setPermission] = useState<MicrophonePermissionState>(initialPermission);
   const [activity, setActivity] = useState<MicrophoneActivityState>('idle');
+  const [captureState, setCaptureState] = useState<AudioCaptureIndicatorState>('STOPPED');
   const [isMuted, setIsMuted] = useState(false);
+
+  const syncCaptureState = useCallback(async (sessionId: string): Promise<AudioCaptureIndicatorState> => {
+    try {
+      const res = await apiClient.getCaptureState(sessionId);
+      setCaptureState(res.capture_state);
+      return res.capture_state;
+    } catch {
+      setCaptureState('STOPPED');
+      return 'STOPPED';
+    }
+  }, []);
 
   const requestPermission = useCallback(async (grantOrDeny = true): Promise<boolean> => {
     const outcome: MicrophonePermissionState = grantOrDeny ? 'granted' : 'denied';
@@ -89,7 +108,9 @@ export const useMicrophone = (
   return {
     permission,
     activity,
+    captureState,
     isMuted,
+    syncCaptureState,
     requestPermission,
     setPermission,
     toggleMute,

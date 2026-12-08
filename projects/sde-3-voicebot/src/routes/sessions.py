@@ -274,3 +274,87 @@ async def cleanup_session_audio(
     audio_backend_manager.cleanup_session(session_id=session.session_id, force=force)
     return _to_response(session_repository.get(session_id))
 
+
+@router.get(
+    "/{session_id}/audio/capture-state",
+    status_code=status.HTTP_200_OK,
+    summary="Get current audio capture indicator state (RECORDING, PAUSED, STOPPED)",
+)
+async def get_session_audio_capture_state(session_id: str):
+    """
+    Exposes high-level capture indicator state to UI / frontend (Week 4, D22).
+    Returns RECORDING, PAUSED, or STOPPED strictly matching underlying pipeline lifecycle.
+    """
+    from src.audio.backend_integration import audio_backend_manager
+    session = session_repository.get(session_id)
+    state = audio_backend_manager.get_capture_state(session.session_id)
+    pipeline = audio_backend_manager._active_pipelines.get(session.session_id)
+    lifecycle_state = pipeline.state.value if pipeline else "STOPPED"
+    has_error = bool(pipeline and (pipeline.state.value == "ERROR" or pipeline.last_error is not None))
+    error_code = pipeline.last_error.code if (pipeline and pipeline.last_error) else None
+    device_connected = bool(getattr(pipeline.device, "is_connected", True)) if pipeline else False
+    return {
+        "session_id": session.session_id,
+        "capture_state": state.value,
+        "lifecycle_state": lifecycle_state,
+        "is_capturing": state.value == "RECORDING",
+        "device_connected": device_connected,
+        "has_error": has_error,
+        "error_code": error_code,
+    }
+
+
+@router.post(
+    "/{session_id}/audio/pause",
+    status_code=status.HTTP_200_OK,
+    summary="Pause active audio capture",
+)
+async def pause_session_audio_capture(session_id: str):
+    """Pauses active audio capture without terminating session context."""
+    from src.audio.backend_integration import audio_backend_manager
+    session = session_repository.get(session_id)
+    success = audio_backend_manager.pause_audio_capture(session.session_id)
+    state = audio_backend_manager.get_capture_state(session.session_id)
+    return {
+        "session_id": session.session_id,
+        "success": success,
+        "capture_state": state.value,
+    }
+
+
+@router.post(
+    "/{session_id}/audio/resume",
+    status_code=status.HTTP_200_OK,
+    summary="Resume paused audio capture",
+)
+async def resume_session_audio_capture(session_id: str):
+    """Resumes paused audio capture into active RECORDING state."""
+    from src.audio.backend_integration import audio_backend_manager
+    session = session_repository.get(session_id)
+    success = audio_backend_manager.resume_audio_capture(session.session_id)
+    state = audio_backend_manager.get_capture_state(session.session_id)
+    return {
+        "session_id": session.session_id,
+        "success": success,
+        "capture_state": state.value,
+    }
+
+
+@router.post(
+    "/{session_id}/audio/stop",
+    status_code=status.HTTP_200_OK,
+    summary="Stop active audio capture",
+)
+async def stop_session_audio_capture(session_id: str):
+    """Stops audio capture, flushing buffers and releasing devices."""
+    from src.audio.backend_integration import audio_backend_manager
+    session = session_repository.get(session_id)
+    success = audio_backend_manager.stop_audio_capture(session.session_id)
+    state = audio_backend_manager.get_capture_state(session.session_id)
+    return {
+        "session_id": session.session_id,
+        "success": success,
+        "capture_state": state.value,
+    }
+
+

@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from src.audio.device import AudioPermissionState, MockAudioDevice
-from src.audio.lifecycle import AudioLifecycleState
+from src.audio.lifecycle import AudioCaptureIndicatorState, AudioLifecycleState
 from src.audio.pipeline import AudioPipeline, create_deterministic_chunk, generate_speech_fixture
 from src.audio.transcription_integration import AudioTranscriptionBridge
 from src.audio.vad import VADConfig
@@ -472,6 +472,48 @@ class AudioBackendSessionManager:
             )
         except Exception:
             pass
+        return True
+
+    def get_capture_state(self, session_id: str) -> AudioCaptureIndicatorState:
+        """
+        Retrieves the current high-level audio capture indicator state (RECORDING, PAUSED, STOPPED).
+        Guarantees accurate reflection of pipeline and device lifecycle.
+        """
+        pipeline = self._active_pipelines.get(session_id)
+        if pipeline is None:
+            return AudioCaptureIndicatorState.STOPPED
+        return pipeline.capture_state
+
+    def pause_audio_capture(self, session_id: str) -> bool:
+        """Pauses active audio capture on the session's pipeline."""
+        pipeline = self._active_pipelines.get(session_id)
+        if pipeline is None:
+            return False
+        pipeline.pause()
+        try:
+            self.repository.transition(session_id, SessionState.PAUSED, reason="Audio capture paused by user")
+        except Exception:
+            pass
+        return True
+
+    def resume_audio_capture(self, session_id: str) -> bool:
+        """Resumes paused audio capture on the session's pipeline."""
+        pipeline = self._active_pipelines.get(session_id)
+        if pipeline is None:
+            return False
+        pipeline.resume()
+        try:
+            self.repository.transition(session_id, SessionState.ACTIVE, reason="Audio capture resumed by user")
+        except Exception:
+            pass
+        return True
+
+    def stop_audio_capture(self, session_id: str) -> bool:
+        """Stops active audio capture on the session's pipeline."""
+        pipeline = self._active_pipelines.get(session_id)
+        if pipeline is None:
+            return False
+        pipeline.stop()
         return True
 
 # Singleton manager instance

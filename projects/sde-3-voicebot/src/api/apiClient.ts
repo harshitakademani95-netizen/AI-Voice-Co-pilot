@@ -14,6 +14,8 @@ import {
   SessionInfoResponse,
   HealthResponse,
   ApiStandardError,
+  AudioCaptureIndicatorState,
+  CaptureStateResponse,
 } from './types';
 import {
   MOCK_HEALTH_RESPONSE,
@@ -63,6 +65,10 @@ export interface IApiClient {
   executeTool(req: ToolExecuteRequest): Promise<ToolExecuteResponse>;
   submitApproval(req: ApprovalRequest): Promise<ApprovalResponse>;
   getSession(sessionId: string): Promise<SessionInfoResponse>;
+  getCaptureState(sessionId: string): Promise<CaptureStateResponse>;
+  pauseAudioCapture(sessionId: string): Promise<CaptureStateResponse>;
+  resumeAudioCapture(sessionId: string): Promise<CaptureStateResponse>;
+  stopAudioCapture(sessionId: string): Promise<CaptureStateResponse>;
   checkHealth(): Promise<HealthResponse>;
   setMockLatency(ms: number): void;
   setSimulatedError(code: ApiStandardError['error']['code'] | null): void;
@@ -70,6 +76,7 @@ export interface IApiClient {
 
 export class MockApiClient implements IApiClient {
   private config: ApiClientConfig;
+  private mockCaptureStates: Record<string, AudioCaptureIndicatorState> = {};
 
   constructor(config: Partial<ApiClientConfig> = {}) {
     this.config = {
@@ -211,6 +218,59 @@ export class MockApiClient implements IApiClient {
     }
     await this.simulateNetwork();
     return getMockSessionResponse(sessionId);
+  }
+
+  public async getCaptureState(sessionId: string): Promise<CaptureStateResponse> {
+    if (!sessionId) {
+      throw new ApiClientError('INVALID_REQUEST', 'session_id cannot be empty', 'req-err-capture', 400);
+    }
+    if (!this.config.mockMode && typeof fetch === 'function') {
+      const resp = await fetch(`${this.config.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/audio/capture-state`);
+      if (resp.ok) {
+        return (await resp.json()) as CaptureStateResponse;
+      }
+    }
+    await this.simulateNetwork();
+    const state = this.mockCaptureStates[sessionId] ?? 'STOPPED';
+    return {
+      session_id: sessionId,
+      capture_state: state,
+      lifecycle_state: state === 'RECORDING' ? 'RUNNING' : state === 'PAUSED' ? 'PAUSED' : 'STOPPED',
+      is_capturing: state === 'RECORDING',
+      device_connected: true,
+      has_error: false,
+      error_code: null,
+    };
+  }
+
+  public async pauseAudioCapture(sessionId: string): Promise<CaptureStateResponse> {
+    if (!this.config.mockMode && typeof fetch === 'function') {
+      await fetch(`${this.config.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/audio/pause`, { method: 'POST' });
+    } else {
+      await this.simulateNetwork();
+      this.mockCaptureStates[sessionId] = 'PAUSED';
+    }
+    return this.getCaptureState(sessionId);
+  }
+
+  public async resumeAudioCapture(sessionId: string): Promise<CaptureStateResponse> {
+    if (!this.config.mockMode && typeof fetch === 'function') {
+      await fetch(`${this.config.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/audio/resume`, { method: 'POST' });
+    } else {
+      await this.simulateNetwork();
+      this.mockCaptureStates[sessionId] = 'RECORDING';
+    }
+    return this.getCaptureState(sessionId);
+  }
+
+  public async stopAudioCapture(sessionId: string): Promise<CaptureStateResponse> {
+    if (!this.config.mockMode && typeof fetch === 'function') {
+      await fetch(`${this.config.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/audio/stop`, { method: 'POST' });
+    } else {
+      await this.simulateNetwork();
+      this.mockCaptureStates[sessionId] = 'STOPPED';
+    }
+    return this.getCaptureState(sessionId);
   }
 }
 

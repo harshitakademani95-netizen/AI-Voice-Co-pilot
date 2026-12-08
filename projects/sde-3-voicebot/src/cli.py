@@ -43,6 +43,11 @@ def create_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
+        "--week4",
+        action="store_true",
+        help="Run Week 4 (Days 22–30) Audio & VAD Hardening, Profiling, Privacy, and Stress Demo",
+    )
+    parser.add_argument(
         "--day15",
         action="store_true",
         help="Run the Week 3 Day 15 Normalized Audio Events & Speech Start/End demonstration",
@@ -187,7 +192,10 @@ def main() -> None:
     """Entry point for CLI demo."""
     parser = create_parser()
     args = parser.parse_args()
-    if getattr(args, "week3", False):
+    if getattr(args, "week4", False):
+        from src.audio.demo import run_week4_complete_demo
+        exit_code = run_week4_complete_demo()
+    elif getattr(args, "week3", False):
         from src.audio.demo import run_week3_complete_demo
         exit_code = run_week3_complete_demo()
     elif getattr(args, "day15", False):

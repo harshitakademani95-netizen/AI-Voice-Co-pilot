@@ -136,6 +136,17 @@ export interface HealthResponse {
 // Frontend UX Types for Timeline and UI State
 export type MicrophonePermissionState = 'prompt' | 'granted' | 'denied';
 export type MicrophoneActivityState = 'idle' | 'listening' | 'processing' | 'speaking' | 'muted';
+export type AudioCaptureIndicatorState = 'RECORDING' | 'PAUSED' | 'STOPPED';
+
+export interface CaptureStateResponse {
+  session_id: string;
+  capture_state: AudioCaptureIndicatorState;
+  lifecycle_state: string;
+  is_capturing: boolean;
+  device_connected?: boolean;
+  has_error?: boolean;
+  error_code?: string | null;
+}
 
 export type TimelineEventType =
   | 'user_voice'

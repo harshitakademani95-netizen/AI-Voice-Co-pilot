@@ -381,3 +381,6 @@ class AudioTranscriptionBridge:
             "average_confidence": round(self.accumulator.get_average_confidence(), 4) if not self._is_cancelled else 0.0,
             "errors_count": len(self._errors),
         }
+
+    # Backward-compatibility alias
+    handle_audio_event = feed_audio_event

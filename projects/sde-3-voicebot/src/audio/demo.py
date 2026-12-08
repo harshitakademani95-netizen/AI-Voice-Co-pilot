@@ -673,16 +673,25 @@ def run_week3_complete_demo() -> int:
     return 1
 
 
+def run_week4_complete_demo() -> int:
+    """Run Week 4 (Days 22–30) Audio & VAD Hardening complete demonstration."""
+    from scripts.demo_week4 import run_week4_demonstration
+    return run_week4_demonstration()
+
+
 def main() -> None:
     """Main entry point for Audio CLI demo."""
     import argparse
     parser = argparse.ArgumentParser(description="Audio Pipeline & VAD Demo")
+    parser.add_argument("--week4", action="store_true", help="Run Complete Week 4 (Days 22–30) Audio & VAD Hardening Demo")
     parser.add_argument("--day15", action="store_true", help="Run Week 3 Day 15 Normalized Events Demo")
     parser.add_argument("--week2", action="store_true", help="Run Week 2 Pipeline Demo")
     parser.add_argument("--week3", action="store_true", help="Run Complete Week 3 (Days 15–21) Team Integration Demo")
     args = parser.parse_args()
 
-    if args.week3:
+    if args.week4:
+        sys.exit(run_week4_complete_demo())
+    elif args.week3:
         sys.exit(run_week3_complete_demo())
     elif args.week2:
         sys.exit(run_week2_audio_demo())

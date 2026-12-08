@@ -29,7 +29,7 @@ from src.audio.device import (
     AudioPermissionState,
     MockAudioDevice,
 )
-from src.audio.lifecycle import AudioLifecycleController, AudioLifecycleState
+from src.audio.lifecycle import AudioCaptureIndicatorState, AudioLifecycleController, AudioLifecycleState
 from src.audio.mock_source import MockMicrophone
 from src.audio.vad import MockVAD, VADConfig, VADEvent, VADEventType, VADInterface
 from src.schemas.audio import AudioChunk, AudioError, AudioEvent, AudioEventType, AudioFormat
@@ -55,8 +55,10 @@ class AudioPipeline:
         session_id: Optional[str] = None,
         correlation_id: Optional[str] = None,
         on_event_callback: Optional[Callable[[AudioEvent], None]] = None,
+        max_event_history: Optional[int] = None,
     ) -> None:
         self.format: AudioFormat = format or AudioFormat(sample_rate=16000, channels=1, sample_width=2)
+        self.max_event_history: Optional[int] = max_event_history
         self.device: AudioDeviceInterface = device or MockAudioDevice(
             audio_format=self.format,
             initial_permission=AudioPermissionState.GRANTED,
@@ -105,6 +107,14 @@ class AudioPipeline:
     def state(self) -> AudioLifecycleState:
         """Current lifecycle state of the pipeline."""
         return self.lifecycle.state
+
+    @property
+    def capture_state(self) -> AudioCaptureIndicatorState:
+        """
+        Current capture indicator state (RECORDING, PAUSED, STOPPED).
+        Forwards directly to underlying lifecycle controller ensuring 100% coherence.
+        """
+        return self.lifecycle.capture_state
 
     @property
     def buffer_metrics(self) -> BufferMetrics:
@@ -185,6 +195,10 @@ class AudioPipeline:
         )
         self._emitted_events.append(evt)
         self._unpolled_events.append(evt)
+        if self.max_event_history is not None and len(self._emitted_events) > self.max_event_history:
+            self._emitted_events.pop(0)
+        if self.max_event_history is not None and len(self._unpolled_events) > self.max_event_history:
+            self._unpolled_events.pop(0)
         if self._on_event_callback is not None:
             try:
                 self._on_event_callback(evt)
@@ -206,11 +220,22 @@ class AudioPipeline:
         """Return a chronological list of all normalized AudioEvents emitted in the current session."""
         return list(self._emitted_events)
 
+    def get_emitted_events(self) -> List[AudioEvent]:
+        """Alias for get_events() returning emitted events."""
+        return list(self._emitted_events)
+
     def poll_events(self) -> List[AudioEvent]:
         """Drain and return any new AudioEvents emitted since the previous poll."""
         events = list(self._unpolled_events)
         self._unpolled_events.clear()
         return events
+
+    def clear_event_history(self) -> None:
+        """Explicitly clear historical event and chunk buffers to reclaim memory (Week 4, D23)."""
+        self._emitted_events.clear()
+        self._unpolled_events.clear()
+        self._processed_events.clear()
+        self._historical_events.clear()
 
     def get_events_by_type(self, event_type: AudioEventType) -> List[AudioEvent]:
         """Return all emitted events matching a specific AudioEventType."""
@@ -382,7 +407,20 @@ class AudioPipeline:
         if getattr(self.device, "is_connected", True) and getattr(self.device, "is_open", False) and self.lifecycle.state == AudioLifecycleState.RUNNING:
             return True
 
-        success = self.device.reconnect(device_id)
+        try:
+            success = self.device.reconnect(device_id)
+        except Exception as exc:
+            err = (
+                exc
+                if isinstance(exc, AudioError)
+                else AudioError(
+                    message=f"Audio device reconnection failed: {exc}",
+                    code="DEVICE_RECONNECT_FAILED",
+                )
+            )
+            self.last_error = err
+            return False
+
         if not success:
             err = AudioError(
                 message="Audio device reconnection failed: device unavailable or unsupported.",
@@ -467,6 +505,10 @@ class AudioPipeline:
         )
         self._last_cancelled_event = cancel_evt
         return cancel_evt
+
+    # Backward-compatible and convenience aliases
+    handle_device_lost = handle_device_loss
+    cancel_capture = cancel
 
     def _process_chunk_vad_events(self, dequeued: AudioChunk) -> Tuple[VADEvent, List[AudioEvent]]:
         """Evaluate an AudioChunk through VAD and generate normalized events."""
@@ -662,6 +704,8 @@ class AudioPipeline:
 
         pair = (dequeued, vad_event)
         self._processed_events.append(pair)
+        if self.max_event_history is not None and len(self._processed_events) > self.max_event_history:
+            self._processed_events.pop(0)
         return pair
 
     def process_chunk_direct(
@@ -693,6 +737,9 @@ class AudioPipeline:
         finally:
             self.session_id = prev_session
             self.correlation_id = prev_corr
+
+    # Convenient alias for direct chunk evaluation
+    process_chunk = process_chunk_direct
 
     def attach_transcription(
         self,
