@@ -9,6 +9,9 @@ interface DemoRunnerProps {
   onAddEvent: (event: TimelineEvent) => void;
   onClearEvents: () => void;
   onSimulateVoiceSpeaking: () => void;
+  onExecuteStep?: (stepIndex: number) => Promise<void> | void;
+  onResetDemo?: () => void;
+  totalSteps?: number;
 }
 
 export const DemoRunner: React.FC<DemoRunnerProps> = ({
@@ -16,24 +19,40 @@ export const DemoRunner: React.FC<DemoRunnerProps> = ({
   onAddEvent,
   onClearEvents,
   onSimulateVoiceSpeaking,
+  onExecuteStep,
+  onResetDemo,
+  totalSteps,
 }) => {
-  const [currentStep, setCurrentStep] = useState<number>(INITIAL_FIXTURE_EVENTS.length);
+  const stepCount = totalSteps ?? INITIAL_FIXTURE_EVENTS.length;
+  const [currentStep, setCurrentStep] = useState<number>(onExecuteStep ? 0 : stepCount);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
 
   const resetToStepZero = () => {
     setIsPlaying(false);
     setCurrentStep(0);
     onClearEvents();
+    onResetDemo?.();
   };
 
   const loadFullDemo = () => {
     setIsPlaying(false);
-    setCurrentStep(INITIAL_FIXTURE_EVENTS.length);
+    setCurrentStep(stepCount);
     onLoadEvents(INITIAL_FIXTURE_EVENTS);
   };
 
-  const advanceNextStep = () => {
-    if (currentStep < INITIAL_FIXTURE_EVENTS.length) {
+  const advanceNextStep = async () => {
+    if (currentStep < stepCount) {
+      if (onExecuteStep) {
+        setIsPlaying(true);
+        try {
+          await onExecuteStep(currentStep);
+          setCurrentStep((prev) => prev + 1);
+        } finally {
+          setIsPlaying(false);
+        }
+        return;
+      }
+
       const nextEvent = INITIAL_FIXTURE_EVENTS[currentStep];
       onAddEvent(nextEvent);
       setCurrentStep((prev) => prev + 1);
@@ -46,23 +65,30 @@ export const DemoRunner: React.FC<DemoRunnerProps> = ({
 
   const autoplayDemo = async () => {
     setIsPlaying(true);
-    let step = currentStep >= INITIAL_FIXTURE_EVENTS.length ? 0 : currentStep;
-    if (step === 0) {
-      onClearEvents();
-    }
-
-    while (step < INITIAL_FIXTURE_EVENTS.length) {
-      const nextEvt = INITIAL_FIXTURE_EVENTS[step];
-      onAddEvent(nextEvt);
-      if (nextEvt.type === 'voice_output') {
-        onSimulateVoiceSpeaking();
+    try {
+      let step = currentStep >= stepCount ? 0 : currentStep;
+      if (step === 0) {
+        onClearEvents();
+        onResetDemo?.();
       }
-      step++;
-      setCurrentStep(step);
-      // Wait between steps
-      await new Promise((r) => setTimeout(r, 900));
+
+      while (step < stepCount) {
+        if (onExecuteStep) {
+          await onExecuteStep(step);
+        } else {
+          const nextEvt = INITIAL_FIXTURE_EVENTS[step];
+          onAddEvent(nextEvt);
+          if (nextEvt.type === 'voice_output') {
+            onSimulateVoiceSpeaking();
+          }
+          await new Promise((r) => setTimeout(r, 900));
+        }
+        step++;
+        setCurrentStep(step);
+      }
+    } finally {
+      setIsPlaying(false);
     }
-    setIsPlaying(false);
   };
 
   return (
@@ -75,7 +101,7 @@ export const DemoRunner: React.FC<DemoRunnerProps> = ({
           </h2>
         </div>
         <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-          Step {currentStep} of {INITIAL_FIXTURE_EVENTS.length}
+          Step {currentStep} of {stepCount}
         </span>
       </div>
 
@@ -83,10 +109,10 @@ export const DemoRunner: React.FC<DemoRunnerProps> = ({
         Demonstrate the Week 1 vertical slice: voice capture, context correlation, LLM reasoning, agent plan, safety approval, and TTS response.
       </p>
 
-      <div className="demo-progress-bar" role="progressbar" aria-valuenow={currentStep} aria-valuemin={0} aria-valuemax={INITIAL_FIXTURE_EVENTS.length}>
+      <div className="demo-progress-bar" role="progressbar" aria-valuenow={currentStep} aria-valuemin={0} aria-valuemax={stepCount}>
         <div
           className="demo-progress-fill"
-          style={{ width: `${(currentStep / INITIAL_FIXTURE_EVENTS.length) * 100}%` }}
+          style={{ width: `${(currentStep / stepCount) * 100}%` }}
         />
       </div>
 
@@ -94,8 +120,8 @@ export const DemoRunner: React.FC<DemoRunnerProps> = ({
         <button
           type="button"
           className="btn-demo btn-demo-primary"
-          onClick={advanceNextStep}
-          disabled={isPlaying || currentStep >= INITIAL_FIXTURE_EVENTS.length}
+          onClick={() => void advanceNextStep()}
+          disabled={isPlaying || currentStep >= stepCount}
           aria-label="Advance next demo step"
         >
           <FastForward size={14} aria-hidden="true" />
@@ -105,7 +131,7 @@ export const DemoRunner: React.FC<DemoRunnerProps> = ({
         <button
           type="button"
           className="btn-demo btn-demo-secondary"
-          onClick={autoplayDemo}
+          onClick={() => void autoplayDemo()}
           disabled={isPlaying}
           aria-label="Autoplay full demonstration"
         >
