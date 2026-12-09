@@ -1,0 +1,44 @@
+name: AI Voice Copilot CI
+
+on:
+  push:
+    branches: [ main, "team/*" ]
+  pull_request:
+    branches: [ main, "team/*" ]
+
+jobs:
+  python-tests-and-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r projects/sde-3-voicebot/requirements.txt
+
+      - name: Run full Weeks 1-4 test suite (pytest)
+        run: pytest
+
+      - name: Run subproject regression, privacy, profiling, and stress suites
+        working-directory: projects/sde-3-voicebot
+        run: |
+          python -m pytest tests/test_privacy_no_disk_write.py tests/test_audio_profiling.py tests/test_capture_indicator.py tests/test_long_session_stress.py tests/test_device_failure_stress.py tests/test_regression_fixtures.py -v
+
+      - name: Run centralized 13-point audio validation
+        working-directory: projects/sde-3-voicebot
+        run: python -m src.audio.validation
+
+      - name: Run reproducible Week 4 audio profiling
+        working-directory: projects/sde-3-voicebot
+        run: python -m src.audio.profiler
+
+      - name: Run Week 4 normal & failure CLI demonstration
+        working-directory: projects/sde-3-voicebot
+        run: python -m src.cli --week4
