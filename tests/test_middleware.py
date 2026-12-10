@@ -117,3 +117,67 @@ def test_log_level_warning_suppresses_info_access_line(client: TestClient, capsy
     finally:
         configure_logging("INFO")
 
+
+def test_non_bearer_auth_header_rejected_with_401(client: TestClient):
+    """Verifies malformed or non-Bearer Authorization headers cannot bypass local auth."""
+    res_basic = client.get("/api/v1/sessions", headers={"Authorization": "Basic dXNlcjpwYXNz"})
+    assert res_basic.status_code == 401
+    assert res_basic.json()["error"]["code"] == "UNAUTHORIZED"
+
+    res_empty_bearer = client.get("/api/v1/sessions", headers={"Authorization": "Bearer "})
+    assert res_empty_bearer.status_code == 401
+    assert res_empty_bearer.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+def test_malformed_json_invalid_content_length_and_unsupported_media_type(client: TestClient):
+    """Verifies 400 BAD_REQUEST for malformed JSON/Content-Length and 415 for unsupported Content-Type."""
+    res_json = client.post(
+        "/api/v1/sessions",
+        content=b"{bad-json",
+        headers={"Content-Type": "application/json"},
+    )
+    assert res_json.status_code == 400
+    assert res_json.json()["error"]["code"] == "BAD_REQUEST"
+
+    res_cl_bad = client.post(
+        "/api/v1/sessions",
+        content=b"{}",
+        headers={"Content-Type": "application/json", "Content-Length": "abc"},
+    )
+    assert res_cl_bad.status_code == 400
+    assert res_cl_bad.json()["error"]["code"] == "BAD_REQUEST"
+
+    res_cl_neg = client.post(
+        "/api/v1/sessions",
+        content=b"{}",
+        headers={"Content-Type": "application/json", "Content-Length": "-5"},
+    )
+    assert res_cl_neg.status_code == 400
+    assert res_cl_neg.json()["error"]["code"] == "BAD_REQUEST"
+
+    res_ct = client.post(
+        "/api/v1/sessions",
+        content=b"plain text",
+        headers={"Content-Type": "text/plain"},
+    )
+    assert res_ct.status_code == 415
+    assert res_ct.json()["error"]["code"] == "UNSUPPORTED_MEDIA_TYPE"
+
+
+def test_crlf_trace_ids_sanitized_and_logger_redacts_secrets(client: TestClient, capsys):
+    """Verifies trace ID sanitization against header injection and SensitiveDataFilter on backend logs."""
+    import logging
+    from src.core.logging_config import configure_logging
+
+    res = client.get("/health", headers={"X-Correlation-ID": "bad id with spaces"})
+    assert res.status_code == 200
+    assert res.headers["X-Correlation-ID"].startswith("corr-")
+
+    logger = configure_logging("INFO")
+    capsys.readouterr()
+    logger.info("Debug payload: %s", {"api_key": "sk-directloggersecret999", "transcript": "private words"})
+    out, _ = capsys.readouterr()
+    assert "sk-directloggersecret999" not in out
+    assert "private words" not in out
+    assert "[REDACTED]" in out
+

@@ -766,3 +766,42 @@ def test_expires_at_updates_on_event_record(client: TestClient):
     diff = abs((expires_dt - expected_expires_dt).total_seconds())
     assert diff < 1.0
 
+
+def test_36_event_record_idempotency_cursor_zero_and_zero_timeout_stream(client: TestClient):
+    """Verifies Idempotency-Key on POST /events, cursor=0 replay, and timeout=0 SSE termination."""
+    res = client.post("/api/v1/sessions")
+    assert res.status_code == 201
+    sid = res.json()["session_id"]
+    client.post(f"/api/v1/sessions/{sid}/transition", json={"to_state": "active"})
+
+    ev_headers = {"Idempotency-Key": "evt-idem-001"}
+    ev1 = client.post(
+        f"/api/v1/sessions/{sid}/events",
+        json={"event_type": "user_speech", "payload": {"turn": 1}},
+        headers=ev_headers,
+    )
+    assert ev1.status_code == 201
+
+    ev2 = client.post(
+        f"/api/v1/sessions/{sid}/events",
+        json={"event_type": "user_speech", "payload": {"turn": 1}},
+        headers=ev_headers,
+    )
+    assert ev2.status_code == 201
+    assert ev2.json()["event_id"] == ev1.json()["event_id"]
+
+    # cursor=0 must return all events from sequence 1 without error
+    hist = client.get(f"/api/v1/sessions/{sid}/events?cursor=0")
+    assert hist.status_code == 200
+    assert hist.json()["events_count"] == 3
+
+    # timeout=0 SSE stream must return initial events and close cleanly without hanging
+    with client.stream("GET", f"/api/v1/sessions/{sid}/events/stream?timeout=0") as stream:
+        assert stream.status_code == 200
+        events = [
+            line.replace("event:", "").strip()
+            for line in stream.iter_lines()
+            if line and line.startswith("event:")
+        ]
+        assert events == ["session_created", "session_activated", "user_speech"]
+

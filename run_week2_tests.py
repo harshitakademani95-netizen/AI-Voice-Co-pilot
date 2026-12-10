@@ -14,6 +14,7 @@ if __name__ == "__main__":
         "tests/test_errors.py",
         "tests/test_sessions.py",
         "tests/test_sessions_week2.py",
+        "tests/test_week2_acceptance.py",
     ]
     sys.exit(pytest.main(args))
 

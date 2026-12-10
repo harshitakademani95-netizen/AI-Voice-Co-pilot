@@ -79,6 +79,7 @@ class InMemorySessionRepository:
         self._lock = threading.RLock()
         self._sessions: Dict[str, Session] = {}
         self._listeners: Dict[str, Set[asyncio.Queue]] = defaultdict(set)
+        self._listener_loops: Dict[int, Optional[asyncio.AbstractEventLoop]] = {}
 
     def is_healthy(self) -> bool:
         """Returns True if the repository data structure is accessible and intact."""
@@ -383,43 +384,123 @@ class InMemorySessionRepository:
                 sliced = events
             else:
                 target = cursor.strip()
-                found_idx = next(
-                    (i for i, ev in enumerate(events) if ev.event_id == target or str(ev.sequence_number) == target),
-                    None,
-                )
-                if found_idx is None:
-                    raise SessionValidationError(
-                        message=f"Invalid replay cursor: '{cursor}'. Event ID or sequence not found.",
-                        details={"cursor": cursor, "session_id": session_id},
+                if target == "0":
+                    sliced = events
+                else:
+                    found_idx = next(
+                        (i for i, ev in enumerate(events) if ev.event_id == target or str(ev.sequence_number) == target),
+                        None,
                     )
-                sliced = events[found_idx + 1 :]
+                    if found_idx is not None:
+                        sliced = events[found_idx + 1 :]
+                    elif target.isdigit():
+                        seq_target = int(target)
+                        sliced = [ev for ev in events if ev.sequence_number > seq_target]
+                    else:
+                        raise SessionValidationError(
+                            message=f"Invalid replay cursor: '{cursor}'. Event ID or sequence not found.",
+                            details={"cursor": cursor, "session_id": session_id},
+                        )
 
             if limit is not None and limit > 0:
                 sliced = sliced[:limit]
             return [e.model_copy(deep=True) for e in sliced]
 
+    @staticmethod
+    def _enqueue_bounded(q: asyncio.Queue, item: SessionEvent) -> None:
+        """Enqueues an SSE event without blocking publishers if a slow client fills its queue."""
+        try:
+            q.put_nowait(item)
+        except asyncio.QueueFull:
+            try:
+                q.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                q.put_nowait(item)
+            except asyncio.QueueFull:
+                pass
+
     def _dispatch_event_unlocked(self, session_id: str, event: SessionEvent) -> None:
-        """Broadcasts an event to all active SSE queues for this session."""
+        """Broadcasts an event to all active SSE queues for this session (thread-safe across event loops)."""
         queues = self._listeners.get(session_id, set())
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+
         for q in list(queues):
             try:
-                q.put_nowait(event.model_copy(deep=True))
+                event_copy = event.model_copy(deep=True)
+                target_loop = self._listener_loops.get(id(q))
+                if target_loop is not None and not target_loop.is_closed() and target_loop is not current_loop:
+                    target_loop.call_soon_threadsafe(self._enqueue_bounded, q, event_copy)
+                else:
+                    self._enqueue_bounded(q, event_copy)
             except Exception as exc:
                 safe_exc = redact_sensitive_data(str(exc))
                 logger.debug(f"Could not deliver event to SSE queue: {safe_exc}")
 
     def subscribe(self, session_id: str) -> asyncio.Queue:
-        """Registers a new SSE listener queue for a session."""
+        """Registers a new bounded SSE listener queue for a session."""
         with self._lock:
             if session_id not in self._sessions:
                 raise SessionNotFoundError(session_id)
-            q: asyncio.Queue = asyncio.Queue()
+            self._check_ttl_unlocked(self._sessions[session_id])
+            q: asyncio.Queue = asyncio.Queue(maxsize=1000)
+            try:
+                loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
             self._listeners[session_id].add(q)
+            self._listener_loops[id(q)] = loop
             return q
+
+    def subscribe_with_history(
+        self,
+        session_id: str,
+        last_event_id: Optional[str] = None,
+    ) -> tuple:
+        """Atomically subscribes to live events and retrieves historical events for reconnection."""
+        with self._lock:
+            if session_id not in self._sessions:
+                raise SessionNotFoundError(session_id)
+            session = self._sessions[session_id]
+            self._check_ttl_unlocked(session)
+
+            q: asyncio.Queue = asyncio.Queue(maxsize=1000)
+            try:
+                loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            self._listeners[session_id].add(q)
+            self._listener_loops[id(q)] = loop
+
+            events = list(session.events)
+            if not last_event_id:
+                initial = events
+            else:
+                target = str(last_event_id).strip()
+                if target == "0":
+                    initial = events
+                else:
+                    found_idx = next(
+                        (i for i, ev in enumerate(events) if ev.event_id == target or str(ev.sequence_number) == target),
+                        None,
+                    )
+                    if found_idx is not None:
+                        initial = events[found_idx + 1 :]
+                    elif target.isdigit():
+                        seq_target = int(target)
+                        initial = [ev for ev in events if ev.sequence_number > seq_target]
+                    else:
+                        initial = events
+            return q, [e.model_copy(deep=True) for e in initial]
 
     def unsubscribe(self, session_id: str, queue: asyncio.Queue) -> None:
         """Unregisters an SSE listener queue."""
         with self._lock:
+            self._listener_loops.pop(id(queue), None)
             if session_id in self._listeners:
                 self._listeners[session_id].discard(queue)
                 if not self._listeners[session_id]:
@@ -430,7 +511,9 @@ class InMemorySessionRepository:
         with self._lock:
             if session_id in self._sessions:
                 del self._sessions[session_id]
-                self._listeners.pop(session_id, None)
+                removed_queues = self._listeners.pop(session_id, set())
+                for q in removed_queues:
+                    self._listener_loops.pop(id(q), None)
                 return True
             return False
 
@@ -439,6 +522,7 @@ class InMemorySessionRepository:
         with self._lock:
             self._sessions.clear()
             self._listeners.clear()
+            self._listener_loops.clear()
 
 
 # Singleton repository instance
