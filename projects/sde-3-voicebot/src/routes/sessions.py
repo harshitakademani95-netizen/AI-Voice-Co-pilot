@@ -7,6 +7,7 @@ from fastapi import APIRouter, Header, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from src.core.idempotency import idempotency_manager
+from src.models.error import openapi_error_responses
 from src.models.session import (
     SessionCreateRequest,
     SessionEvent,
@@ -53,6 +54,7 @@ def _format_sse(event: SessionEvent) -> str:
     status_code=status.HTTP_201_CREATED,
     summary="Create a new session",
     description="Initializes a session in the 'created' state with optional metadata and idempotency key support.",
+    responses=openapi_error_responses(400, 409, 422),
 )
 async def create_session(
     request: Request,
@@ -104,6 +106,7 @@ async def create_session(
     response_model=SessionListResponse,
     summary="List all sessions",
     description="Retrieves all sessions currently held in the in-memory repository.",
+    responses=openapi_error_responses(422),
 )
 async def list_sessions(
     state: Optional[SessionState] = Query(default=None, description="Filter sessions by state"),
@@ -123,6 +126,7 @@ async def list_sessions(
     response_model=SessionResponse,
     summary="Retrieve session information",
     description="Fetches state, metadata, and event history for a given session ID.",
+    responses=openapi_error_responses(404),
 )
 async def get_session(session_id: str) -> SessionResponse:
     """Retrieves session information. Returns 404 with typed error if not found."""
@@ -135,6 +139,7 @@ async def get_session(session_id: str) -> SessionResponse:
     response_model=SessionResponse,
     summary="Transition session state",
     description="Enforces lifecycle state machine transitions (created, active, paused, stopping, stopped, completed, failed, expired).",
+    responses=openapi_error_responses(400, 404, 409, 422),
 )
 async def transition_session(
     session_id: str,
@@ -187,6 +192,7 @@ async def transition_session(
     response_model=SessionResponse,
     summary="Pause active session",
     description="Transitions an active session to paused state. Emits 'session_paused' event.",
+    responses=openapi_error_responses(404, 409),
 )
 async def pause_session(
     session_id: str,
@@ -239,6 +245,7 @@ async def pause_session(
     response_model=SessionResponse,
     summary="Resume paused session",
     description="Transitions a paused session back to active state. Emits 'session_resumed' event.",
+    responses=openapi_error_responses(404, 409),
 )
 async def resume_session(
     session_id: str,
@@ -291,6 +298,7 @@ async def resume_session(
     response_model=SessionResponse,
     summary="Stop session",
     description="Transitions session to terminal 'stopped' state. Emits 'session_stopped' event.",
+    responses=openapi_error_responses(404, 409),
 )
 async def stop_session(
     session_id: str,
@@ -344,19 +352,50 @@ async def stop_session(
     status_code=status.HTTP_201_CREATED,
     summary="Record a mock event in session",
     description="Appends a mock event into the session event stream and broadcasts to active SSE subscribers.",
+    responses=openapi_error_responses(400, 404, 409, 422),
 )
 async def record_session_event(
     session_id: str,
     request: Request,
     event_body: SessionEventCreateRequest,
-) -> SessionEvent:
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    x_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key"),
+):
+    key = idempotency_key or x_idempotency_key or getattr(request.state, "idempotency_key", None)
     correlation_id = getattr(request.state, "correlation_id", None)
-    return session_repository.add_event(
-        session_id=session_id,
-        event_type=event_body.event_type,
-        payload=event_body.payload,
-        correlation_id=correlation_id,
-    )
+    req_hash = None
+
+    if key:
+        body_dict = event_body.model_dump()
+        req_hash = idempotency_manager.compute_request_hash(
+            method=request.method,
+            path=request.url.path,
+            body=body_dict,
+        )
+        cached = idempotency_manager.check(key, req_hash)
+        if cached is not None:
+            cached_status, cached_data = cached
+            return JSONResponse(status_code=cached_status, content=cached_data)
+
+    try:
+        ev = session_repository.add_event(
+            session_id=session_id,
+            event_type=event_body.event_type,
+            payload=event_body.payload,
+            correlation_id=correlation_id,
+        )
+        if key and req_hash:
+            idempotency_manager.record(
+                key=key,
+                request_hash=req_hash,
+                status_code=status.HTTP_201_CREATED,
+                response_data=ev.model_dump(),
+            )
+        return ev
+    except Exception:
+        if key:
+            idempotency_manager.cancel_in_flight(key)
+        raise
 
 
 @router.get(
@@ -364,6 +403,7 @@ async def record_session_event(
     response_model=SessionEventsResponse,
     summary="Retrieve session events",
     description="Fetches ordered event history for a given session with optional pagination. If Accept header requests 'text/event-stream', streams events via SSE.",
+    responses=openapi_error_responses(400, 401, 404, 422),
 )
 async def get_session_events(
     session_id: str,
@@ -450,29 +490,40 @@ async def _stream_session_events_helper(
     if effective_timeout is None:
         effective_timeout = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
 
-    # Determine historical events and handle reconnection
+    # Determine historical events and atomic listener subscription
     reconnect_id = last_event_id if isinstance(last_event_id, str) else None
-    initial_events = list(session.events)
-    if reconnect_id:
-        target = reconnect_id.strip()
-        found_idx = next(
-            (i for i, ev in enumerate(initial_events) if ev.event_id == target or str(ev.sequence_number) == target),
-            None,
-        )
-        if found_idx is not None:
-            initial_events = initial_events[found_idx + 1 :]
-
     is_terminal = session.state in session_repository.TERMINAL_STATES
-    has_terminal_event = any(
-        e.event_type in ("session_stopped", "session_expired", "session_completed", "session_failed")
-        for e in initial_events
-    )
 
     async def sse_event_generator():
-        # Subscribe to live events only if needed
+        # Atomically subscribe to live events and fetch history to prevent race conditions
         queue = None
-        if live and not replay_only and not is_terminal and not has_terminal_event:
-            queue = session_repository.subscribe(session_id)
+        if live and not replay_only and not is_terminal:
+            queue, initial_events = session_repository.subscribe_with_history(session_id, reconnect_id)
+        else:
+            latest_session = session_repository.get(session_id)
+            initial_events = list(latest_session.events)
+            if reconnect_id:
+                target = reconnect_id.strip()
+                if target == "0":
+                    pass
+                else:
+                    found_idx = next(
+                        (i for i, ev in enumerate(initial_events) if ev.event_id == target or str(ev.sequence_number) == target),
+                        None,
+                    )
+                    if found_idx is not None:
+                        initial_events = initial_events[found_idx + 1 :]
+                    elif target.isdigit():
+                        seq_target = int(target)
+                        initial_events = [ev for ev in initial_events if ev.sequence_number > seq_target]
+                    else:
+                        # Unknown Last-Event-ID fallback to all events
+                        initial_events = list(latest_session.events)
+
+        has_terminal_event = any(
+            e.event_type in ("session_stopped", "session_expired", "session_completed", "session_failed")
+            for e in initial_events
+        )
 
         sent_event_ids: Set[str] = set()
         yielded_count = 0
@@ -493,8 +544,11 @@ async def _stream_session_events_helper(
             if is_terminal or has_terminal_event or replay_only or not live or queue is None:
                 return
 
+            if effective_timeout is not None and effective_timeout <= 0.0:
+                return
+
             # 2. Stream live events as they occur
-            poll_interval = 0.2 if effective_timeout is None else min(0.2, effective_timeout)
+            poll_interval = 0.2 if effective_timeout is None else min(0.2, max(0.01, effective_timeout))
             idle_elapsed = 0.0
 
             while True:
@@ -519,9 +573,36 @@ async def _stream_session_events_helper(
 
                 except asyncio.TimeoutError:
                     idle_elapsed += poll_interval
-                    current_session = session_repository.get(session_id)
-                    if current_session.state in session_repository.TERMINAL_STATES:
+                    try:
+                        current_session = session_repository.get(session_id)
+                        if current_session.state in session_repository.TERMINAL_STATES:
+                            # Allow any cross-loop call_soon_threadsafe callbacks to enqueue before draining
+                            await asyncio.sleep(0)
+                            while not queue.empty():
+                                pending_evt = queue.get_nowait()
+                                if pending_evt.event_id in sent_event_ids:
+                                    continue
+                                sent_event_ids.add(pending_evt.event_id)
+                                yield _format_sse(pending_evt)
+                                yielded_count += 1
+                                if effective_limit is not None and yielded_count >= effective_limit:
+                                    break
+                            for trailing_evt in current_session.events:
+                                if effective_limit is not None and yielded_count >= effective_limit:
+                                    break
+                                if trailing_evt.event_id not in sent_event_ids and trailing_evt.event_type in (
+                                    "session_stopped",
+                                    "session_expired",
+                                    "session_completed",
+                                    "session_failed",
+                                ):
+                                    sent_event_ids.add(trailing_evt.event_id)
+                                    yield _format_sse(trailing_evt)
+                                    yielded_count += 1
+                            break
+                    except Exception:
                         break
+
                     if effective_timeout is not None and idle_elapsed >= effective_timeout:
                         break
                     continue
@@ -546,13 +627,31 @@ async def _stream_session_events_helper(
 @router.get(
     "/{session_id}/events/stream",
     summary="Stream session events via Server-Sent Events (SSE)",
-    description="Dedicated SSE stream endpoint. Streams historic events in sequence order, then streams real-time events as they occur. Supports reconnection via Last-Event-ID.",
+    description="Dedicated SSE stream endpoint. Streams historic events in sequence order, then streams real-time events as they occur. Supports reconnection via Last-Event-ID or cursor.",
+    responses={
+        200: {
+            "description": "Server-Sent Events (text/event-stream) emitting SessionEvent frames.",
+            "content": {
+                "text/event-stream": {
+                    "example": (
+                        "id: evt-7a8b9c0d1e\n"
+                        "event: session_created\n"
+                        "data: {\"event_id\":\"evt-7a8b9c0d1e\",\"event_type\":\"session_created\","
+                        "\"session_id\":\"session-a1b2c3d4\",\"sequence_number\":1,"
+                        "\"payload\":{\"initial_state\":\"created\"}}\n\n"
+                    )
+                }
+            },
+        },
+        **openapi_error_responses(401, 404, 422),
+    },
 )
 async def stream_session_events(
     session_id: str,
     request: Request,
     last_event_id: Optional[str] = Header(None, alias="Last-Event-ID"),
     last_event_id_query: Optional[str] = Query(None, alias="last_event_id"),
+    cursor: Optional[str] = Query(None, description="Alias for Last-Event-ID replay cursor"),
     limit: Optional[int] = Query(None, ge=1, description="Max events to stream before closing"),
     max_events: Optional[int] = Query(None, ge=1, description="Alias for limit: max events to stream"),
     timeout: Optional[float] = Query(None, ge=0.0, description="Idle timeout in seconds before closing stream"),
@@ -560,7 +659,7 @@ async def stream_session_events(
     live: bool = Query(True, description="Whether to continue listening for live events after history"),
     replay_only: bool = Query(False, description="Whether to only replay history and close"),
 ):
-    effective_last_id = last_event_id or last_event_id_query
+    effective_last_id = last_event_id or last_event_id_query or cursor
     effective_limit = limit if limit is not None else max_events
     effective_timeout = timeout if timeout is not None else idle_timeout
 
@@ -581,6 +680,7 @@ async def stream_session_events(
     status_code=status.HTTP_201_CREATED,
     summary="Quickstart mock session",
     description="Creates a session, transitions it to 'active', and fires an initial mock voice transcription event.",
+    responses=openapi_error_responses(400, 401, 422, 500),
 )
 async def quickstart_mock_session(request: Request) -> SessionResponse:
     correlation_id = getattr(request.state, "correlation_id", None)

@@ -149,9 +149,11 @@ class BackendGatewayService:
                 )
 
         full_transcript = self.transcription_gateway.get_session_transcript(session_id)
-        session.metadata["chunks_processed"] = session.metadata.get("chunks_processed", 0) + len(chunks)
-        session.metadata["full_transcript"] = full_transcript
-        session.updated_at = datetime.now(timezone.utc).isoformat()
+        self.session_repo.update_audio_metadata(
+            session_id=session_id,
+            chunks_added=len(chunks),
+            full_transcript=full_transcript,
+        )
 
         return {
             "session_id": session_id,
@@ -320,6 +322,13 @@ class BackendGatewayService:
                         correlation_id=correlation_id,
                     )
                     yield event_dict
+
+    def cleanup_session_resources(self, max_age_seconds: Optional[float] = None) -> List[str]:
+        """Cleans up completed, stopped, failed, and expired sessions and their accumulators."""
+        cleaned_ids = self.session_repo.cleanup_terminal_sessions(max_age_seconds=max_age_seconds)
+        for sid in cleaned_ids:
+            self.transcription_gateway.release_accumulator(sid)
+        return cleaned_ids
 
     def close(self) -> None:
         """Closes all gateway connections and cleans up resources."""
