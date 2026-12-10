@@ -101,6 +101,12 @@
   min-width: 240px;
 }
 
+@media (max-width: 640px) {
+  .privacy-toggle-info {
+    min-width: 0;
+  }
+}
+
 .privacy-toggle-icon {
   margin-top: 2px;
 }

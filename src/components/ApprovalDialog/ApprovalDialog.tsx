@@ -24,10 +24,30 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
 }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
   const rejectButtonRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
 
-  // Focus trap and Escape key listener
+  // Focus trap, focus restoration, and Escape key listener
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        const prev = previousFocusRef.current;
+        previousFocusRef.current = null;
+        if (prev && typeof prev.focus === 'function') {
+          prev.focus();
+        }
+      }
+      return;
+    }
+
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      previousFocusRef.current =
+        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+    }
 
     // Safety: focus the reject/cancel button by default so accidental 'Enter' does not approve
     const timer = setTimeout(() => {

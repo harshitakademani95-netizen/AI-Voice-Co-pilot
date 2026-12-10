@@ -2048,6 +2048,138 @@ export const App: React.FC = () => {
     [contextData.screenContextEnabled, mic, session, updateStage]
   );
 
+  // Day 28-29 Demo Mode: Simulated Approval & Rejection Path (Isolated from Live Backend)
+  const handleRunApprovalDemo = useCallback(async () => {
+    if (session.isLiveMode) {
+      handleSwitchToMock();
+    }
+    setApiError(null);
+    resetWorkflow();
+    const demoSid = session.isLiveMode ? 'session-001' : session.getActiveSessionId();
+
+    updateStage('audio', 'completed', '[Demo] Sample PCM audio captured');
+    updateStage('transcription', 'in_progress', '[Demo] Simulating interim → final speech...');
+    const segId = `seg-demo-appr-${Date.now()}`;
+    const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    setEvents((prev) => [
+      ...prev,
+      {
+        id: `evt-demo-interim-${Date.now()}`,
+        segment_id: segId,
+        timestamp: now,
+        type: 'user_voice',
+        actor: 'user',
+        title: 'Demo Voice Input (Interim)',
+        content: 'Please update req...',
+        is_interim: true,
+        metadata: { confidence: 0.84 },
+      },
+    ]);
+
+    const transcribed = await apiClient.transcribeAudio({
+      session_id: demoSid,
+      audio_data: 'UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=',
+      format: 'pcm',
+      spoken_text: 'Please update requirements.txt with fastapi',
+    });
+    setEvents((prev) =>
+      prev.map((e) =>
+        e.segment_id === segId
+          ? {
+              ...e,
+              id: `evt-demo-final-${Date.now()}`,
+              title: 'Demo Voice Input (Simulated Final)',
+              content: transcribed.transcript,
+              is_interim: false,
+              is_final: true,
+              metadata: { confidence: transcribed.confidence },
+            }
+          : e
+      )
+    );
+    updateStage('transcription', 'completed', `[Demo] "${transcribed.transcript}"`);
+    session.incrementTurn();
+    await runReasoningAndPolicyForTranscript(transcribed.transcript, demoSid);
+  }, [handleSwitchToMock, resetWorkflow, runReasoningAndPolicyForTranscript, session, updateStage]);
+
+  // Day 28-29 Demo Mode: Simulated Timeout Failure -> Reconnect & Recovery Path
+  const handleRunFailureRecoveryDemo = useCallback(async () => {
+    if (session.isLiveMode) {
+      handleSwitchToMock();
+    }
+    resetWorkflow();
+    const demoSid = session.isLiveMode ? 'session-001' : session.getActiveSessionId();
+    const recoveryId = `demo-recovery-${Date.now()}`;
+    const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+    updateStage('audio', 'completed', '[Demo] Audio frame captured');
+    updateStage('transcription', 'in_progress', '[Demo] Sending audio to transcription service...');
+
+    // Simulated timeout interruption (visible error & reconnecting state)
+    const timeoutMsg = 'Simulated backend timeout (504). Reconnecting and recovering session...';
+    updateStage('transcription', 'failed', 'Connection timed out on attempt 1', timeoutMsg);
+    setApiError(timeoutMsg);
+    setAppStatus('loading');
+    session.setConnectionState('reconnecting');
+    setAriaAnnouncement(timeoutMsg);
+
+    const interruptionEvtId = `${recoveryId}-timeout`;
+    setEvents((prev) =>
+      prev.some((e) => e.id === interruptionEvtId)
+        ? prev
+        : [
+            ...prev,
+            {
+              id: interruptionEvtId,
+              timestamp: now,
+              type: 'system_notification',
+              actor: 'assistant',
+              title: 'Demo Failure: Backend Timeout (Recovering)',
+              content: 'Connection lost during transcription. Automatic retry and replay initiated.',
+              metadata: { session_id: demoSid },
+            },
+          ]
+    );
+
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Recover automatically without losing session state or duplicating events
+    await apiClient.checkHealth().catch(() => null);
+    session.setConnectionState('mock');
+    setAppStatus('online');
+    setApiError(null);
+    updateStage('transcription', 'in_progress', '[Demo] Retry succeeded, completing transcription...');
+
+    const recoveredTranscript = await apiClient.transcribeAudio({
+      session_id: demoSid,
+      audio_data: 'UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=',
+      format: 'pcm',
+      spoken_text: 'Why is my FastAPI backend failing with this error?',
+    });
+    const recoveredEvtId = `${recoveryId}-stt`;
+    setEvents((prev) =>
+      prev.some((e) => e.id === recoveredEvtId)
+        ? prev
+        : [
+            ...prev,
+            {
+              id: recoveredEvtId,
+              timestamp: now,
+              type: 'user_voice',
+              actor: 'user',
+              title: 'Demo Recovered Transcript',
+              content: recoveredTranscript.transcript,
+              is_final: true,
+              metadata: { confidence: recoveredTranscript.confidence },
+            },
+          ]
+    );
+    updateStage('transcription', 'completed', `[Recovered] "${recoveredTranscript.transcript}"`);
+    session.incrementTurn();
+    setAriaAnnouncement('Session recovered cleanly without duplicate actions.');
+    await runReasoningAndPolicyForTranscript(recoveredTranscript.transcript, demoSid);
+  }, [handleSwitchToMock, resetWorkflow, runReasoningAndPolicyForTranscript, session, updateStage]);
+
   const handleSimulateVoiceSpeaking = () => {
     mic.setSpeaking();
     setTimeout(() => {
@@ -2338,7 +2470,7 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          {/* Day 7 Demo Runner (Wired to real workflow steps & full state reset) */}
+          {/* Day 7 / Week 4 Demo Mode Runner */}
           <DemoRunner
             onLoadEvents={(newEvents) => setEvents(newEvents)}
             onAddEvent={(newEvt) => setEvents((prev) => [...prev, newEvt])}
@@ -2346,6 +2478,8 @@ export const App: React.FC = () => {
             onSimulateVoiceSpeaking={handleSimulateVoiceSpeaking}
             onExecuteStep={handleExecuteDemoStep}
             onResetDemo={handleResetDemo}
+            onRunApprovalDemo={handleRunApprovalDemo}
+            onRunFailureRecoveryDemo={handleRunFailureRecoveryDemo}
             totalSteps={6}
           />
         </>

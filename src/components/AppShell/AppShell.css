@@ -82,17 +82,44 @@
   .app-main-layout {
     grid-template-columns: 1fr;
   }
+
+  .app-content-region {
+    height: auto;
+    min-height: 420px;
+  }
+}
+
+@media (max-width: 640px) {
+  .app-header {
+    padding: 10px 14px;
+  }
+
+  .header-inner {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .app-main-layout {
+    padding: 12px;
+    gap: 14px;
+  }
+
+  .app-footer {
+    padding: 12px 14px;
+  }
 }
 
 .app-sidebar {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
 }
 
 .app-content-region {
   height: calc(100vh - 180px);
   min-height: 580px;
+  min-width: 0;
 }
 
 .app-footer {
