@@ -1,7 +1,7 @@
 # Week 2 AI Voice Co-Pilot Backend API Documentation (Workstream W5)
 
 **Repository**: https://github.com/harshitakademani95-netizen/AI-Voice-Co-pilot  
-**Branch**: `feature/w5-backend-1`  
+**Branch**: `feature/w5-backend-2`  
 **Base URL**: `http://127.0.0.1:8000` (or `http://localhost:8000`)  
 **API Prefix**: `/api/v1` (endpoints are mounted at both `/api/v1` and `/`)  
 **Interactive Docs**: `/docs` (Swagger UI) and `/redoc` (ReDoc)  

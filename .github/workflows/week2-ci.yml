@@ -1,0 +1,40 @@
+name: Week 2 Backend CI
+
+on:
+  push:
+    branches:
+      - feature/w5-backend-2
+  pull_request:
+    branches:
+      - team/sde-3-voicebot
+
+jobs:
+  pytest:
+    name: Run Week 2 & Project Pytest Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: projects/sde-3-voicebot
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run complete pytest suite
+        env:
+          MOCK_MODE: "true"
+          ENVIRONMENT: "testing"
+        run: |
+          python -m pytest tests

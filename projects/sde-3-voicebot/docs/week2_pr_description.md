@@ -1,7 +1,7 @@
 # Pull Request #6: Week 2 AI Voice Co-Pilot Backend & Session Service (Workstream W5)
 
 **Repository**: https://github.com/harshitakademani95-netizen/AI-Voice-Co-pilot  
-**Branch**: `feature/w5-backend-1`  
+**Branch**: `feature/w5-backend-2`  
 **Pull Request**: PR #6  
 **Commit Reference**: Backend Vaishnavi Version 2.1  
 **Status**: Ready for Code Review & Merge (100% Verified)
@@ -75,7 +75,7 @@ python -m pytest tests/ -q
 ## 5. PR & Task Submission Text
 
 **Repository Link**: `https://github.com/harshitakademani95-netizen/AI-Voice-Co-pilot`  
-**Pull Request**: `PR #6` (`feature/w5-backend-1`)  
+**Pull Request**: `PR #6` (`feature/w5-backend-2`)  
 **Commit Reference**: `Backend Vaishnavi Version 2.1`  
 
 **Task Comment text**:
@@ -85,5 +85,5 @@ python -m pytest tests/ -q
 > All 3 target tests (`test_11_event_streaming`, `test_12_event_ordering`, `test_acceptance_03_event_streaming_order_and_reconnection`) pass cleanly in 0.33s with zero hanging.
 > Complete Week 2 test suite: 48 passed in 2.94s.
 > Full backend test suite: 384 passed in 6.95s (0 failed, 0 errors, 0 skipped).
-> PR #6: https://github.com/harshitakademani95-netizen/AI-Voice-Co-pilot/pull/6 (Branch: feature/w5-backend-1).
+> PR #6: https://github.com/harshitakademani95-netizen/AI-Voice-Co-pilot/pull/6 (Branch: feature/w5-backend-2).
 > Ready for Code Review.
