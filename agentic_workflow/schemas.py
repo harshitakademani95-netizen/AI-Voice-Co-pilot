@@ -61,10 +61,46 @@ class ApprovalStatus(str, Enum):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
+    EXPIRED = "expired"
 
 
 class InvalidPlanError(ValueError):
     """Raised when a workflow plan fails semantic or structural validation."""
+    pass
+
+
+class PlanValidationError(InvalidPlanError):
+    """Raised when a workflow plan fails semantic or structural validation."""
+    pass
+
+
+class ToolArgumentError(PlanValidationError):
+    """Raised when a step's inputs do not satisfy the tool's input_requirements."""
+    pass
+
+
+class PermissionScopeError(PlanValidationError):
+    """Raised when a step requires permission scopes not granted."""
+    pass
+
+
+class UnknownToolError(PlanValidationError):
+    """Raised when a step references a tool not in the registry."""
+    pass
+
+
+class ApprovalExpiredError(Exception):
+    """Raised when an approval request has expired."""
+    pass
+
+
+class ExecutionTimeoutError(Exception):
+    """Raised when tool execution exceeds the configured timeout."""
+    pass
+
+
+class WorkflowCancelledError(Exception):
+    """Raised when a workflow or step is cancelled."""
     pass
 
 
@@ -88,6 +124,25 @@ class ToolSpec(BaseModel):
     risk_level: RiskLevel = Field(
         default=RiskLevel.INFORMATIONAL,
         description="Assigned safety risk category"
+    )
+    idempotent: bool = Field(
+        default=False,
+        description="Flag indicating if tool operations can be safely retried"
+    )
+    timeout_seconds: float = Field(
+        default=5.0,
+        gt=0.0,
+        description="Maximum execution time before timeout in seconds"
+    )
+    max_retries: int = Field(
+        default=0,
+        ge=0,
+        le=3,
+        description="Bounded retry attempts (0-3) for eligible idempotent operations"
+    )
+    required_scopes: List[str] = Field(
+        default_factory=list,
+        description="Permission scopes required to execute this tool"
     )
 
     @property
@@ -121,6 +176,7 @@ class ApprovalRequest(BaseModel):
     is_consumed: bool = Field(default=False, description="Whether this approval has been consumed by execution")
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     resolved_at: Optional[str] = Field(default=None, description="Timestamp when decision was made")
+    expires_at: Optional[str] = Field(default=None, description="ISO timestamp when approval request expires")
 
     @property
     def request_id(self) -> str:
@@ -144,6 +200,9 @@ class ApprovalRequest(BaseModel):
 
     def approve(self, by: Optional[str] = None, comment: Optional[str] = None) -> None:
         """Record explicit approval decision."""
+        if self.is_expired():
+            self.expire()
+            raise ApprovalExpiredError(f"Approval request '{self.approval_id}' has expired.")
         self.status = ApprovalStatus.APPROVED
         self.decided_by = by
         self.decision_details = comment
@@ -155,6 +214,24 @@ class ApprovalRequest(BaseModel):
         self.decided_by = by
         self.decision_details = comment
         self.resolved_at = datetime.now(timezone.utc).isoformat()
+
+    def expire(self) -> None:
+        """Record expiration of this approval request."""
+        self.status = ApprovalStatus.EXPIRED
+        self.resolved_at = datetime.now(timezone.utc).isoformat()
+
+    def is_expired(self, current_time: Optional[datetime] = None) -> bool:
+        """Check whether this approval request has passed its expiration timestamp."""
+        if self.status == ApprovalStatus.EXPIRED:
+            return True
+        if not self.expires_at:
+            return False
+        now = current_time or datetime.now(timezone.utc)
+        try:
+            exp = datetime.fromisoformat(self.expires_at)
+            return now > exp
+        except Exception:
+            return False
 
     def consume(self) -> None:
         """Mark this approval as consumed so it cannot authorize another execution."""
@@ -275,45 +352,57 @@ class WorkflowPlan(BaseModel):
         seen_step_ids = set()
         step_map = {step.step_id: step for step in self.steps}
 
+        # Pass 1: Step validity, unique IDs, self-dependencies, and missing dependencies
         for idx, step in enumerate(self.steps):
             if not isinstance(step, WorkflowStep):
                 raise InvalidPlanError(f"Step at index {idx} is not an instance of WorkflowStep.")
             step.validate_step()
             if step.step_id in seen_step_ids:
                 raise InvalidPlanError(f"Duplicate step_id found: '{step.step_id}'. Step IDs must be unique.")
+            seen_step_ids.add(step.step_id)
 
-            # Validate dependencies appear EARLIER in the step list
+        for step in self.steps:
             for dep in step.dependencies:
                 if dep == step.step_id:
                     raise InvalidPlanError(f"Step '{step.step_id}' cannot depend on itself.")
-                if dep not in seen_step_ids:
-                    if dep in step_map:
-                        raise InvalidPlanError(
-                            f"Step '{step.step_id}' depends on '{dep}', but dependencies must appear earlier in the step list."
-                        )
-                    else:
-                        raise InvalidPlanError(f"Step '{step.step_id}' references unknown dependency '{dep}'.")
+                if dep not in step_map:
+                    raise InvalidPlanError(f"Step '{step.step_id}' references unknown dependency '{dep}'.")
 
-            seen_step_ids.add(step.step_id)
+        # Pass 2: Cycle detection before dependency ordering so cycles are reported clearly
+        WHITE, GRAY, BLACK = 0, 1, 2
+        color: Dict[str, int] = {step.step_id: WHITE for step in self.steps}
+        path: List[str] = []
 
-        # Cycle detection check
-        visited: Dict[str, int] = {}  # 0: visiting, 1: visited
-
-        def check_cycle(sid: str) -> bool:
-            visited[sid] = 0
+        def find_cycle(sid: str) -> Optional[str]:
+            color[sid] = GRAY
+            path.append(sid)
             for dep_id in step_map[sid].dependencies:
-                if dep_id in visited:
-                    if visited[dep_id] == 0:
-                        return True
-                elif check_cycle(dep_id):
-                    return True
-            visited[sid] = 1
-            return False
+                if color[dep_id] == GRAY:
+                    cycle_start = path.index(dep_id)
+                    return " -> ".join(path[cycle_start:] + [dep_id])
+                if color[dep_id] == WHITE:
+                    found = find_cycle(dep_id)
+                    if found:
+                        return found
+            path.pop()
+            color[sid] = BLACK
+            return None
 
         for step in self.steps:
-            if step.step_id not in visited:
-                if check_cycle(step.step_id):
-                    raise InvalidPlanError("Cyclic dependency detected in workflow steps.")
+            if color[step.step_id] == WHITE:
+                cycle_path = find_cycle(step.step_id)
+                if cycle_path:
+                    raise InvalidPlanError(f"Cyclic dependency detected in workflow steps: {cycle_path}.")
+
+        # Pass 3: Validate dependencies appear EARLIER in the step list
+        ordered_seen: set[str] = set()
+        for step in self.steps:
+            for dep in step.dependencies:
+                if dep not in ordered_seen:
+                    raise InvalidPlanError(
+                        f"Step '{step.step_id}' depends on '{dep}', but dependencies must appear earlier in the step list."
+                    )
+            ordered_seen.add(step.step_id)
 
         return self
 
@@ -323,6 +412,24 @@ class WorkflowPlan(BaseModel):
 
     def to_dict(self) -> Dict[str, Any]:
         return self.model_dump()
+
+
+class AuditEvent(BaseModel):
+    """
+    Immutable audit record capturing execution and lifecycle state transitions.
+    Contains no raw inputs, secrets, outputs, or tracebacks.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    event_type: str = Field(..., description="Audit event identifier")
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    workflow_id: str = Field(..., description="Associated workflow plan ID")
+    run_id: Optional[str] = Field(default=None, description="Per-run or plan-instance identifier")
+    step_id: Optional[str] = Field(default=None, description="Target step associated with event")
+    tool_name: Optional[str] = Field(default=None, description="Tool invoked or checked")
+    approval_id: Optional[str] = Field(default=None, description="Associated approval ID")
+    actor: Optional[str] = Field(default=None, description="User, reviewer, or component triggering the event")
+    outcome: Optional[str] = Field(default=None, description="Safe summary outcome of the operation")
 
 
 class WorkflowResult(BaseModel):
@@ -338,6 +445,9 @@ class WorkflowResult(BaseModel):
     executed_step_ids: List[str] = Field(default_factory=list, description="IDs of successfully executed steps")
     approval_requests: List[ApprovalRequest] = Field(
         default_factory=list, description="Audit log of approval requests generated"
+    )
+    audit_log: List[Dict[str, Any]] = Field(
+        default_factory=list, description="Safe immutable audit trace of execution and policy events"
     )
     error: Optional[str] = Field(default=None, description="Top-level error message if workflow failed")
     start_time: Optional[str] = Field(default=None, description="Execution start timestamp")

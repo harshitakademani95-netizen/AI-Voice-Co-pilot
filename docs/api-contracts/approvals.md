@@ -18,9 +18,11 @@ Allows the user to review, approve, or reject sensitive or high-risk tool operat
 | Header | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | `Content-Type` | `string` | Yes | `application/json` |
+| `X-Session-Token` | `string` | Yes | Per-session CSRF token issued by `server.py` |
+| `Authorization` | `string` | Yes | `Bearer <token>` (from `/api/v1/auth/login` or `LOCAL_AUTH_TOKEN`) or `Basic <base64>` |
+| `Host` | `string` | Yes | Loopback host (`127.0.0.1` or `localhost`) — DNS rebinding protection |
 | `X-Request-ID` | `string` | Optional | Unique request tracking identifier (auto-generated if omitted) |
 | `X-Correlation-ID` | `string` | Optional | Distributed correlation identifier across pipeline services |
-| `Authorization` | `string` | Optional | Bearer token (`JWT / OAuth` per Technical Architecture) `[TBD]` |
 
 ---
 
@@ -109,6 +111,6 @@ Allows the user to review, approve, or reject sensitive or high-risk tool operat
 ---
 
 ### Implementation Status
-- **Status:** `Planned`
-- **Notes:** Not implemented in the Week 1 backend. Week 1 provides the foundational session repository and mock route structure.
+- **Status:** `Implemented`
+- **Notes:** Implemented in `server.py` (`POST /api/v1/approvals`) with local Bearer/Basic authentication (`POST /api/v1/auth/login`), `Host` header validation, CSRF `X-Session-Token` validation, atomic persistence (`agentic_workflow/persistence.py`), and `200`/`400`/`401`/`404`/`409`/`422`/`500` responses.
 

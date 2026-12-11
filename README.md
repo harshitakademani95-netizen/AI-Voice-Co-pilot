@@ -30,14 +30,21 @@ AI voicebot/
 │   ├── __init__.py                 # Package exports and public interface
 │   ├── schemas.py                  # Pydantic models for all 5 workflow schemas (extra="forbid")
 │   ├── state_machine.py            # 7-state lifecycle machine with transition table
-│   ├── tools.py                    # Exactly two harmless mock tools and tool registry
-│   └── executor.py                 # Single-use approval executor with safety gate
+│   ├── tools.py                    # Exactly two harmless mock tools and tool registry (strict arg validation)
+│   ├── validator.py                # PlanValidator with cycle detection, arg validation & deny-by-default scopes
+│   ├── approval_policy.py          # ApprovalManager with TTL expiry, audit log, rejection/approval lifecycle
+│   ├── process_runner.py           # Process-backed isolated tool runner (terminates timed-out/cancelled tools)
+│   ├── persistence.py              # Atomic JSON state store for workflow & approval persistence across restarts
+│   ├── safe_executor.py            # SafeExecutor with timeouts, bounded retries, cancellation & expiry -> CANCELLED
+│   └── executor.py                 # WorkflowExecutor with upfront validation, safety gate & process isolation
 └── tests/
     ├── __init__.py
     ├── test_schemas.py             # Schema validation and invalid plan tests
     ├── test_state_machine.py       # Legal and illegal state transition tests
     ├── test_executor.py            # Safety gate, mock tool execution, and regression tests
-    └── test_server_api.py          # HTTP API security, CSRF token, and approval tests
+    ├── test_week2_policy.py        # Week 2 plan validation, approval lifecycle, and safe executor tests
+    ├── test_w4_hardening.py        # Hardening tests: scopes, process termination, auth, Host check, persistence
+    └── test_server_api.py          # HTTP API security, CSRF token, approvals contract, and cancellation tests
 ```
 
 ---

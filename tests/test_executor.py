@@ -99,7 +99,7 @@ class TestExecutorAndMockTools:
         )
 
         sm = WorkflowStateMachine(initial_state=plan.state)
-        result = self.executor.execute(plan, sm)
+        result = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
 
         assert result.final_state == WorkflowState.SUCCEEDED
         assert step.status == StepStatus.COMPLETED
@@ -130,7 +130,7 @@ class TestExecutorAndMockTools:
         )
 
         sm = WorkflowStateMachine(initial_state=plan.state)
-        result = self.executor.execute(plan, sm)
+        result = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
 
         # Must halt at AWAITING_APPROVAL
         assert result.final_state == WorkflowState.AWAITING_APPROVAL
@@ -164,7 +164,7 @@ class TestExecutorAndMockTools:
 
         sm = WorkflowStateMachine(initial_state=plan.state)
         # Phase 1: Pauses for approval
-        self.executor.execute(plan, sm)
+        self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert sm.current_state == WorkflowState.AWAITING_APPROVAL
 
         # Retrieve pending approval request
@@ -176,7 +176,7 @@ class TestExecutorAndMockTools:
         assert req.status == ApprovalStatus.APPROVED
 
         # Phase 3: Resume execution
-        resume_result = self.executor.execute(plan, sm)
+        resume_result = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert resume_result.final_state == WorkflowState.SUCCEEDED
         assert step.status == StepStatus.COMPLETED
         assert "step-rep" in resume_result.executed_step_ids
@@ -198,7 +198,7 @@ class TestExecutorAndMockTools:
         )
 
         sm = WorkflowStateMachine(initial_state=plan.state)
-        self.executor.execute(plan, sm)
+        self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert sm.current_state == WorkflowState.AWAITING_APPROVAL
 
         req = self.executor.get_approval_request_for_step(plan.workflow_id, "step-deny")
@@ -209,7 +209,7 @@ class TestExecutorAndMockTools:
         assert req.status == ApprovalStatus.REJECTED
 
         # Resume execution
-        result = self.executor.execute(plan, sm)
+        result = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert result.final_state == WorkflowState.CANCELLED
         assert step.status == StepStatus.CANCELLED
         assert len(result.executed_step_ids) == 0
@@ -247,7 +247,7 @@ class TestExecutorAndMockTools:
         sm = WorkflowStateMachine(initial_state=plan.state)
 
         # 1st run: step 1 completes, step 2 pauses
-        res1 = self.executor.execute(plan, sm)
+        res1 = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert res1.final_state == WorkflowState.AWAITING_APPROVAL
         assert step1.status == StepStatus.COMPLETED
         assert step2.status == StepStatus.AWAITING_APPROVAL
@@ -258,7 +258,7 @@ class TestExecutorAndMockTools:
         self.executor.approve_request(req.approval_id, comment="Approved generation")
 
         # 2nd run: resumes and finishes step 2
-        res2 = self.executor.execute(plan, sm)
+        res2 = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert res2.final_state == WorkflowState.SUCCEEDED
         assert step2.status == StepStatus.COMPLETED
         assert res2.executed_step_ids == ["s1", "s2"]
@@ -266,26 +266,35 @@ class TestExecutorAndMockTools:
         assert "s2" in res2.step_outputs
 
     def test_correct_handling_of_execution_errors(self):
-        """Requirement: Correct handling of execution errors."""
+        """Requirement: Correct handling of runtime execution errors (with valid upfront args)."""
+        original_execute = self.registry.execute
+
+        def failing_execute(name, inputs):
+            if name == "mock_task_checker" and inputs.get("task_id") == "task-runtime-fail":
+                raise ToolExecutionError("Simulated runtime tool failure")
+            return original_execute(name, inputs)
+
+        self.registry.execute = failing_execute  # type: ignore
+
         step = WorkflowStep(
             step_id="step-err",
-            name="Call with Invalid Parameters",
+            name="Call that fails at runtime",
             tool_name="mock_task_checker",
-            inputs={},  # Missing required 'task_id'
+            inputs={"task_id": "task-runtime-fail"},
             is_consequential=False,
         )
         plan = WorkflowPlan(
             workflow_id="plan-err",
-            description="Plan causing execution error",
+            description="Plan causing runtime execution error",
             steps=[step],
         )
 
         sm = WorkflowStateMachine(initial_state=plan.state)
-        result = self.executor.execute(plan, sm)
+        result = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
 
         assert result.final_state == WorkflowState.FAILED
         assert step.status == StepStatus.FAILED
-        assert "task_id" in (step.error or "")
+        assert "Simulated runtime tool failure" in (step.error or "")
 
     def test_final_workflow_result_correctness(self):
         """Requirement: Final WorkflowResult correctness and audit integrity."""
@@ -302,7 +311,7 @@ class TestExecutorAndMockTools:
             steps=[step],
         )
         sm = WorkflowStateMachine(initial_state=plan.state)
-        result = self.executor.execute(plan, sm)
+        result = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
 
         assert result.workflow_id == "plan-audit-res"
         assert result.final_state == WorkflowState.SUCCEEDED
@@ -328,19 +337,19 @@ class TestExecutorAndMockTools:
         sm = WorkflowStateMachine(initial_state=plan.state)
 
         # First run triggers gate
-        res1 = self.executor.execute(plan, sm)
+        res1 = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert res1.final_state == WorkflowState.AWAITING_APPROVAL
         assert len(res1.executed_step_ids) == 0
         assert len(_MOCK_GENERATED_REPORTS) == 0
 
         # Second attempt without approval
-        res2 = self.executor.execute(plan, sm)
+        res2 = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert res2.final_state == WorkflowState.AWAITING_APPROVAL
         assert len(res2.executed_step_ids) == 0
         assert len(_MOCK_GENERATED_REPORTS) == 0
 
         # Third attempt without approval
-        res3 = self.executor.execute(plan, sm)
+        res3 = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert res3.final_state == WorkflowState.AWAITING_APPROVAL
         assert len(res3.executed_step_ids) == 0
         assert len(_MOCK_GENERATED_REPORTS) == 0
@@ -360,7 +369,7 @@ class TestExecutorAndMockTools:
             steps=[step],
         )
         sm = WorkflowStateMachine(initial_state=plan.state)
-        result = self.executor.execute(plan, sm)
+        result = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
 
         # Must halt at AWAITING_APPROVAL because ToolSpec is consequential
         assert result.final_state == WorkflowState.AWAITING_APPROVAL
@@ -379,7 +388,6 @@ class TestExecutorAndMockTools:
             tool_name="mock_report_generator",
             inputs={
                 "title": "Security Report",
-                "status": "approved",  # Payload field named status
                 "sample_data": {
                     "status": "approved",  # Nested payload field named status
                     "auto_approve": True,
@@ -393,7 +401,7 @@ class TestExecutorAndMockTools:
             steps=[step],
         )
         sm = WorkflowStateMachine(initial_state=plan.state)
-        result = self.executor.execute(plan, sm)
+        result = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
 
         # Must strictly halt at AWAITING_APPROVAL despite "status": "approved" in inputs
         assert result.final_state == WorkflowState.AWAITING_APPROVAL
@@ -417,14 +425,14 @@ class TestExecutorAndMockTools:
             steps=[step],
         )
         sm = WorkflowStateMachine(initial_state=plan.state)
-        res = self.executor.execute(plan, sm)
+        res = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert res.final_state == WorkflowState.SUCCEEDED
         assert sm.is_terminal()
 
         # Attempting to execute completed plan again must raise InvalidStateTransitionError
         from agentic_workflow.state_machine import InvalidStateTransitionError
         with pytest.raises(InvalidStateTransitionError) as exc:
-            self.executor.execute(plan, sm)
+            self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert "Cannot execute workflow in terminal state 'succeeded'" in str(exc.value)
 
     def test_pause_and_resume_workflow_execution(self):
@@ -450,7 +458,7 @@ class TestExecutorAndMockTools:
         assert sm.current_state == WorkflowState.PAUSED
 
         # Resuming executes the step to succeeded
-        resume_res = self.executor.execute(plan, sm)
+        resume_res = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert resume_res.final_state == WorkflowState.SUCCEEDED
         assert sm.current_state == WorkflowState.SUCCEEDED
         assert "s1" in resume_res.executed_step_ids
@@ -476,13 +484,13 @@ class TestExecutorAndMockTools:
             steps=[step1],
         )
         sm1 = WorkflowStateMachine(initial_state=plan1.state)
-        res1 = self.executor.execute(plan1, sm1)
+        res1 = self.executor.execute(plan1, sm1, granted_scopes=["task:read", "report:write"])
         assert res1.final_state == WorkflowState.AWAITING_APPROVAL
 
         # Approve and execute Run 1
         req1 = self.executor.get_approval_request_for_step(plan1.workflow_id, "step-rep", run_id=plan1.run_id)
         self.executor.approve_request(req1.approval_id, by="Auditor", comment="Approved Run 1")
-        res1_final = self.executor.execute(plan1, sm1)
+        res1_final = self.executor.execute(plan1, sm1, granted_scopes=["task:read", "report:write"])
         assert res1_final.final_state == WorkflowState.SUCCEEDED
         assert req1.is_consumed is True
         assert len(_MOCK_GENERATED_REPORTS) == 1
@@ -503,7 +511,7 @@ class TestExecutorAndMockTools:
         sm2 = WorkflowStateMachine(initial_state=plan2.state)
 
         # Executing Run 2 MUST STOP at AWAITING_APPROVAL and NOT reuse Run 1's consumed approval
-        res2 = self.executor.execute(plan2, sm2)
+        res2 = self.executor.execute(plan2, sm2, granted_scopes=["task:read", "report:write"])
         assert res2.final_state == WorkflowState.AWAITING_APPROVAL
         assert step2.status == StepStatus.AWAITING_APPROVAL
         assert len(res2.executed_step_ids) == 0
@@ -530,10 +538,10 @@ class TestExecutorAndMockTools:
             steps=[step1],
         )
         sm1 = WorkflowStateMachine(initial_state=plan1.state)
-        self.executor.execute(plan1, sm1)
+        self.executor.execute(plan1, sm1, granted_scopes=["task:read", "report:write"])
         req1 = self.executor.get_approval_request_for_step(plan1.workflow_id, "step-rep", run_id=plan1.run_id)
         self.executor.reject_request(req1.approval_id, by="Auditor", comment="Rejected Run 1")
-        res1 = self.executor.execute(plan1, sm1)
+        res1 = self.executor.execute(plan1, sm1, granted_scopes=["task:read", "report:write"])
         assert res1.final_state == WorkflowState.CANCELLED
 
         # Run 2: New plan instance with same IDs
@@ -550,7 +558,7 @@ class TestExecutorAndMockTools:
             steps=[step2],
         )
         sm2 = WorkflowStateMachine(initial_state=plan2.state)
-        res2 = self.executor.execute(plan2, sm2)
+        res2 = self.executor.execute(plan2, sm2, granted_scopes=["task:read", "report:write"])
         assert res2.final_state == WorkflowState.AWAITING_APPROVAL
 
         # Retrieve Run 2 request (most recent, bound to plan2.run_id)
@@ -560,7 +568,7 @@ class TestExecutorAndMockTools:
 
         # Approve Run 2
         self.executor.approve_request(req2.approval_id, by="Lead", comment="Approved Run 2")
-        res2_final = self.executor.execute(plan2, sm2)
+        res2_final = self.executor.execute(plan2, sm2, granted_scopes=["task:read", "report:write"])
         assert res2_final.final_state == WorkflowState.SUCCEEDED
         assert step2.status == StepStatus.COMPLETED
 
@@ -627,14 +635,23 @@ class TestExecutorAndMockTools:
             steps=[step],
         )
         sm = WorkflowStateMachine(initial_state=plan.state)
-        result = self.executor.execute(plan, sm)
+        result = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
 
         assert result.final_state == WorkflowState.AWAITING_APPROVAL
         assert step.status == StepStatus.AWAITING_APPROVAL
         assert len(result.executed_step_ids) == 0
 
     def test_mid_workflow_failure_with_earlier_steps_completed(self):
-        """Requirement: Mid-workflow failure preserves earlier completed step outputs and sets FAILED."""
+        """Requirement: Mid-workflow runtime failure preserves earlier completed step outputs and sets FAILED."""
+        original_execute = self.registry.execute
+
+        def fail_on_second(name, inputs):
+            if name == "mock_task_checker" and inputs.get("task_id") == "task-runtime-fail":
+                raise ToolExecutionError("Simulated step 2 runtime failure")
+            return original_execute(name, inputs)
+
+        self.registry.execute = fail_on_second  # type: ignore
+
         step1 = WorkflowStep(
             step_id="s1",
             name="Step 1 Success",
@@ -646,7 +663,7 @@ class TestExecutorAndMockTools:
             step_id="s2",
             name="Step 2 Failure",
             tool_name="mock_task_checker",
-            inputs={},  # Missing task_id causes failure
+            inputs={"task_id": "task-runtime-fail"},
             dependencies=["s1"],
             is_consequential=False,
         )
@@ -656,7 +673,7 @@ class TestExecutorAndMockTools:
             steps=[step1, step2],
         )
         sm = WorkflowStateMachine(initial_state=plan.state)
-        result = self.executor.execute(plan, sm)
+        result = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
 
         assert result.final_state == WorkflowState.FAILED
         assert step1.status == StepStatus.COMPLETED
@@ -666,12 +683,21 @@ class TestExecutorAndMockTools:
         assert result.error is not None
 
     def test_dependency_failure_path(self):
-        """Requirement: If dependency fails, subsequent dependent step is failed."""
+        """Requirement: If dependency fails at runtime, subsequent dependent step is not run and workflow fails."""
+        original_execute = self.registry.execute
+
+        def fail_on_first(name, inputs):
+            if name == "mock_task_checker" and inputs.get("task_id") == "task-runtime-fail":
+                raise ToolExecutionError("Simulated step 1 runtime failure")
+            return original_execute(name, inputs)
+
+        self.registry.execute = fail_on_first  # type: ignore
+
         step1 = WorkflowStep(
             step_id="s1",
             name="Step 1 Failing",
             tool_name="mock_task_checker",
-            inputs={},  # Missing task_id
+            inputs={"task_id": "task-runtime-fail"},
             is_consequential=False,
         )
         step2 = WorkflowStep(
@@ -688,7 +714,7 @@ class TestExecutorAndMockTools:
             steps=[step1, step2],
         )
         sm = WorkflowStateMachine(initial_state=plan.state)
-        result = self.executor.execute(plan, sm)
+        result = self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
 
         assert result.final_state == WorkflowState.FAILED
         assert step1.status == StepStatus.FAILED
@@ -707,7 +733,7 @@ class TestExecutorAndMockTools:
             steps=[step],
         )
         sm = WorkflowStateMachine(initial_state=plan.state)
-        self.executor.execute(plan, sm)
+        self.executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
         assert len(self.executor.approval_requests) == 1
 
         self.executor.reset()

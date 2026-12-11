@@ -14,12 +14,20 @@ Week 2 — Plan Validation, Approval Policy, Safe Executor:
 """
 
 from agentic_workflow.schemas import (
+    ApprovalExpiredError,
     ApprovalRequest,
     ApprovalStatus,
+    AuditEvent,
+    ExecutionTimeoutError,
     InvalidPlanError,
+    PermissionScopeError,
+    PlanValidationError,
     RiskLevel,
     StepStatus,
+    ToolArgumentError,
     ToolSpec,
+    UnknownToolError,
+    WorkflowCancelledError,
     WorkflowPlan,
     WorkflowResult,
     WorkflowState,
@@ -39,7 +47,11 @@ from agentic_workflow.tools import (
     mock_task_checker,
     reset_mock_tools_state,
 )
-from agentic_workflow.executor import WorkflowExecutor
+from agentic_workflow.executor import (
+    CancellationToken,
+    StepExecutionRecord,
+    WorkflowExecutor,
+)
 from agentic_workflow.validator import (
     PlanValidationError,
     PlanValidator,
@@ -49,7 +61,6 @@ from agentic_workflow.validator import (
     validate_plan,
 )
 from agentic_workflow.approval_policy import (
-    ApprovalAuditEvent,
     ApprovalAlreadyResolvedError,
     ApprovalError,
     ApprovalExpiredError,
@@ -57,11 +68,7 @@ from agentic_workflow.approval_policy import (
     ApprovalNotFoundError,
     ExecutionBlockedError,
 )
-from agentic_workflow.safe_executor import (
-    CancellationToken,
-    SafeExecutor,
-    StepExecutionRecord,
-)
+from agentic_workflow.safe_executor import SafeExecutor
 
 __all__ = [
     "WorkflowPlan",
@@ -92,7 +99,7 @@ __all__ = [
     "ToolArgumentError",
     "UnknownToolError",
     "validate_plan",
-    "ApprovalAuditEvent",
+    "AuditEvent",
     "ApprovalAlreadyResolvedError",
     "ApprovalError",
     "ApprovalExpiredError",

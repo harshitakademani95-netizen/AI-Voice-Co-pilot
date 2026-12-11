@@ -1,6 +1,7 @@
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
+*.pyo
 *$py.class
 *.pyc
 *.so
@@ -93,3 +94,7 @@ credentials.json
 *~
 .DS_Store
 Thumbs.db
+
+# Generated runtime workflow state
+data/workflow_state.json
+data/*.tmp.*

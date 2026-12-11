@@ -162,3 +162,56 @@
   - None. Week 1 deliverables complete and ready for W2 integration.
 - **Next steps:**
   - Transition to Week 2: Voice Activity Detection (VAD) integration and dynamic audio buffering.
+
+---
+
+## Week 2 – W4 Agentic Workflow: Plan Validation, Tool Registry, Approval Logic & Safe Executor (Days 8–14)
+
+### Day 8: Plan Validation & Cycle Detection
+- **Completed work:**
+  - Implemented `PlanValidator` (`agentic_workflow/validator.py`) and updated `WorkflowPlan.validate_plan_integrity` (`agentic_workflow/schemas.py`).
+  - Fixed validation ordering so missing dependencies, self-dependencies, and cyclic dependencies (with cycle path reporting) are detected before forward-order checks.
+- **Files changed:**
+  - `agentic_workflow/schemas.py`, `agentic_workflow/validator.py`
+
+### Day 9: Tool Registry & Deny-by-Default Permissions
+- **Completed work:**
+  - Verified allow-listed mock tool registry (`mock_task_checker`, `mock_report_generator`) with strict argument validation (missing, unexpected, wrong-type rejection) and deny-by-default `required_scopes` enforcement.
+- **Files changed:**
+  - `agentic_workflow/tools.py`, `agentic_workflow/validator.py`, `agentic_workflow/executor.py`
+
+### Day 10: Approval Policy & TTL Expiry
+- **Completed work:**
+  - Implemented `ApprovalManager` (`agentic_workflow/approval_policy.py`) with configurable TTL expiry, single-use consumption (`is_consumed`), and rejection/expiry blocking.
+  - Consolidated `ApprovalManager` as the backing approval store for `WorkflowExecutor`.
+- **Files changed:**
+  - `agentic_workflow/approval_policy.py`, `agentic_workflow/executor.py`
+
+### Day 11: Audit Hardening & Schema Consolidation
+- **Completed work:**
+  - Consolidated audit logging onto the canonical Pydantic `AuditEvent` (`agentic_workflow/schemas.py`), removing the duplicate `ApprovalAuditEvent` class.
+  - Added `execution_blocked` audit events when rejected or expired approvals block execution, ensuring zero tool invocations and no sensitive input leakage.
+- **Files changed:**
+  - `agentic_workflow/approval_policy.py`, `agentic_workflow/executor.py`, `agentic_workflow/__init__.py`
+
+### Day 12: Canonical Executor & Per-Tool Policies
+- **Completed work:**
+  - Consolidated `WorkflowExecutor` as the canonical executor and `CancellationToken` as the single cancellation primitive; converted `SafeExecutor` into a thin adapter over `WorkflowExecutor`.
+  - Enforced per-tool `ToolSpec` settings (`idempotent`, `timeout_seconds`, `max_retries`) and interruptible retry waits on cancellation.
+- **Files changed:**
+  - `agentic_workflow/executor.py`, `agentic_workflow/safe_executor.py`
+
+### Day 13: Persistence, Server & Runtime State Hygiene
+- **Completed work:**
+  - Verified atomic JSON state persistence (`agentic_workflow/persistence.py`) and server integration (`server.py`).
+  - Excluded generated runtime state (`data/workflow_state.json`) in `.gitignore` while preserving local state.
+- **Files changed:**
+  - `.gitignore`
+
+### Day 14: Week 2 Demo, Regression Testing & PR Documentation
+- **Completed work:**
+  - Updated `demo_week2.py` to use canonical `WorkflowExecutor` and verified both approved (`SUCCEEDED`) and rejected (`CANCELLED`, 0 reports) flows.
+  - Added `tests/test_week2_completion.py` covering tool-specific policies, cycle paths, cancellation during retry wait, and approval/audit/permission invariants.
+  - Created `docs/WEEK2_PULL_REQUEST.md` and updated `DAILY_PROGRESS_REPORT.md`.
+- **Files changed:**
+  - `demo_week2.py`, `tests/test_week2_completion.py`, `docs/WEEK2_PULL_REQUEST.md`, `DAILY_PROGRESS_REPORT.md`

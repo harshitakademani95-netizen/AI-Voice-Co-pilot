@@ -76,7 +76,7 @@ def run_demo() -> None:
 
     print_banner("3. PHASE 1: EXECUTE SAFE STEP & TRIGGER HUMAN SAFETY GATE")
     sm = WorkflowStateMachine(initial_state=plan.state)
-    result_phase1 = executor.execute(plan, sm)
+    result_phase1 = executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
 
     print(f"Workflow State:       {result_phase1.final_state.value.upper()}")
     print(f"Executed Steps:       {result_phase1.executed_step_ids}")
@@ -104,7 +104,7 @@ def run_demo() -> None:
     print(f"Decision Details:   {req.decision_details}")
 
     print_banner("5. PHASE 2: RESUME WORKFLOW & EXECUTE APPROVED ACTION")
-    result_phase2 = executor.execute(plan, sm)
+    result_phase2 = executor.execute(plan, sm, granted_scopes=["task:read", "report:write"])
 
     print(f"Final State:    {result_phase2.final_state.value.upper()}")
     print(f"Executed Steps: {result_phase2.executed_step_ids}")
@@ -126,13 +126,13 @@ def run_demo() -> None:
         steps=[step_unauth],
     )
     sm_reject = WorkflowStateMachine(initial_state=plan_rejected.state)
-    res_paused = executor.execute(plan_rejected, sm_reject)
+    res_paused = executor.execute(plan_rejected, sm_reject, granted_scopes=["task:read", "report:write"])
     print(f"Workflow State: {res_paused.final_state.value.upper()}")
 
     reject_req = res_paused.approval_requests[0]
     print(f"Reviewer DENIES approval for request '{reject_req.approval_id}'...")
     executor.reject_request(reject_req.approval_id, by="Suhani A (SDE 3)", comment="Action rejected: Policy breach.")
-    res_cancelled = executor.execute(plan_rejected, sm_reject)
+    res_cancelled = executor.execute(plan_rejected, sm_reject, granted_scopes=["task:read", "report:write"])
 
     print(f"Resulting State:   {res_cancelled.final_state.value.upper()}")
     print(f"Step Status:       {step_unauth.status.value.upper()}")

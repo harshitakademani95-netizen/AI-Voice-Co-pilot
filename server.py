@@ -2,110 +2,257 @@
 Local Interactive Web Server for Agentic Workflow Engine (W4).
 
 Provides:
-- Web dashboard bound securely to 127.0.0.1
-- State Machine visualizer displaying all seven states
-- CSRF-protective session token validation
-- Safe approval handling with strict decision validation and error handling
-- Demonstrable paused and failed execution scenarios
-- Real audit events with timestamps sourced from executor state
+- Web dashboard bound securely to 127.0.0.1 using ThreadingHTTPServer
+- Host header validation (DNS rebinding protection)
+- Basic local authentication (Bearer token & HTTP Basic) so approver identity is server-verified
+- CSRF-protective session token validation (X-Session-Token)
+- Approvals endpoint conforming to docs/api-contracts/approvals.md
+- Thread-safe shared state with live workflow/tool cancellation (/api/v1/agent/cancel)
+- Atomic JSON persistence across restarts (consumed/rejected/expired approvals cannot be reused)
 """
 
+from __future__ import annotations
+
+import base64
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
 import json
-from http.server import HTTPServer, BaseHTTPRequestHandler
+import os
+from pathlib import Path
 import secrets
 import sys
-from typing import Any, Dict, Optional
+import threading
+import time
+from typing import Any, Dict, List, Optional
 
 from agentic_workflow import (
+    ApprovalExpiredError,
     ApprovalRequest,
     ApprovalStatus,
     InvalidStateTransitionError,
+    PlanValidationError,
     RiskLevel,
     StepStatus,
     ToolRegistry,
     WorkflowExecutor,
     WorkflowPlan,
+    WorkflowState,
     WorkflowStateMachine,
     WorkflowStep,
-    WorkflowState,
     reset_mock_tools_state,
 )
+from agentic_workflow.executor import CancellationToken
+from agentic_workflow.persistence import DEFAULT_STATE_FILE, WorkflowStateStore
 
 SERVER_PORT = 8000
 BIND_HOST = "127.0.0.1"
+ALLOWED_HOSTNAMES = {"127.0.0.1", "localhost", "[::1]", "::1"}
+
+# Default scopes granted to authorized local server workflow runs
+DEFAULT_GRANTED_SCOPES: List[str] = ["task:read", "report:write"]
+
+# Map internal RiskLevel to docs/api-contracts/approvals.md classification (A, B, C, D)
+RISK_LEVEL_TO_CONTRACT: Dict[RiskLevel, str] = {
+    RiskLevel.INFORMATIONAL: "A",
+    RiskLevel.LOW: "B",
+    RiskLevel.SENSITIVE: "C",
+    RiskLevel.CRITICAL: "D",
+}
+VALID_CONTRACT_RISK_LEVELS = {"A", "B", "C", "D"}
 
 # Generate a per-session random token for CSRF protection
 SESSION_TOKEN = secrets.token_hex(16)
 
+# Local authentication store (demo-safe local credentials; no external IdP)
+LOCAL_AUTH_USERS: Dict[str, Dict[str, str]] = {
+    "reviewer": {
+        "password": os.environ.get("W4_REVIEWER_PASSWORD", "local-reviewer-pass"),
+        "identity": "Suhani A (local-reviewer)",
+    },
+    "admin": {
+        "password": os.environ.get("W4_ADMIN_PASSWORD", "local-admin-pass"),
+        "identity": "Admin (local-operator)",
+    },
+}
+
+# Pre-seeded local API bearer token for automated local clients/tests
+LOCAL_AUTH_TOKEN = secrets.token_hex(24)
+ACTIVE_AUTH_TOKENS: Dict[str, str] = {
+    LOCAL_AUTH_TOKEN: LOCAL_AUTH_USERS["reviewer"]["identity"],
+}
+
+state_lock = threading.RLock()
 registry = ToolRegistry()
 executor = WorkflowExecutor(registry)
+state_store = WorkflowStateStore(os.environ.get("W4_STATE_FILE") or DEFAULT_STATE_FILE)
+
 current_plan: Optional[WorkflowPlan] = None
 current_sm: Optional[WorkflowStateMachine] = None
+current_session_id: str = "session-001"
+current_cancel_token: Optional[CancellationToken] = None
+is_executing: bool = False
 execution_logs: List[str] = []
 
 
 def log_event(message: str) -> None:
     now = datetime.now(timezone.utc).strftime("%H:%M:%S")
-    execution_logs.append(f"[{now}] {message}")
+    with state_lock:
+        execution_logs.append(f"[{now}] {message}")
 
 
-def init_demo_plan() -> WorkflowPlan:
-    global current_plan, current_sm
-    reset_mock_tools_state()
-    # CRITICAL FIX 1: Clear executor approvals state on plan reset
-    executor.reset()
+def _persist_state() -> None:
+    """Persist current workflow and approval state atomically."""
+    with state_lock:
+        if current_plan is None or current_sm is None:
+            return
+        state_store.save(
+            plan=current_plan,
+            state=current_sm.current_state,
+            approval_requests=executor.approval_requests,
+            audit_events=executor.audit_events,
+            logs=execution_logs,
+            session_id=current_session_id,
+            consumed_approval_ids=executor.consumed_approval_ids,
+        )
 
-    step1 = WorkflowStep(
-        step_id="step-001",
-        name="Inspect Codebase Audit Task",
-        tool_name="mock_task_checker",
-        inputs={"task_id": "task-audit-101"},
-        is_consequential=False,
-    )
-    step2 = WorkflowStep(
-        step_id="step-002",
-        name="Generate Executive Audit Report",
-        tool_name="mock_report_generator",
-        inputs={
-            "title": "Quarterly Codebase Audit Report",
-            "sample_data": {"items_analyzed": 142}
-        },
-        dependencies=["step-001"],
-        is_consequential=True,
-    )
-    current_plan = WorkflowPlan(
-        workflow_id="plan-web-001",
-        description="Standard two-step workflow with safety gate.",
-        steps=[step1, step2],
-    )
-    current_sm = WorkflowStateMachine(initial_state=current_plan.state)
-    execution_logs.clear()
-    log_event("Workflow initialized in DRAFT state (Run ID: " + current_plan.run_id + ").")
-    return current_plan
+
+def restore_state_from_disk() -> bool:
+    """Restore persisted workflow and approval state if present on disk."""
+    global current_plan, current_sm, current_session_id
+    with state_lock:
+        loaded = state_store.load()
+        if not loaded or loaded.get("plan") is None:
+            return False
+        current_plan = loaded["plan"]
+        current_sm = WorkflowStateMachine(initial_state=loaded["state"])
+        current_session_id = loaded["session_id"]
+        executor.approval_requests = loaded["approval_requests"]
+        executor.consumed_approval_ids = loaded["consumed_approval_ids"]
+        executor.audit_events = loaded["audit_events"]
+        execution_logs.clear()
+        execution_logs.extend(loaded["logs"])
+        log_event(
+            f"Restored persisted workflow state '{current_sm.current_state.value}' "
+            f"(Run ID: {current_plan.run_id})."
+        )
+        return True
+
+
+def init_demo_plan(approval_ttl_seconds: Optional[int] = None) -> WorkflowPlan:
+    global current_plan, current_sm, current_cancel_token, is_executing
+    with state_lock:
+        reset_mock_tools_state()
+        # Preserve consumed_approval_ids across resets so old approvals can never be replayed
+        executor.reset(preserve_consumed=True)
+        if approval_ttl_seconds is not None:
+            executor.default_approval_ttl_seconds = approval_ttl_seconds
+        current_cancel_token = None
+        is_executing = False
+
+        step1 = WorkflowStep(
+            step_id="step-001",
+            name="Inspect Codebase Audit Task",
+            tool_name="mock_task_checker",
+            inputs={"task_id": "task-audit-101"},
+            is_consequential=False,
+        )
+        step2 = WorkflowStep(
+            step_id="step-002",
+            name="Generate Executive Audit Report",
+            tool_name="mock_report_generator",
+            inputs={
+                "title": "Quarterly Codebase Audit Report",
+                "sample_data": {"items_analyzed": 142},
+            },
+            dependencies=["step-001"],
+            is_consequential=True,
+        )
+        current_plan = WorkflowPlan(
+            workflow_id="plan-web-001",
+            description="Standard two-step workflow with safety gate.",
+            steps=[step1, step2],
+        )
+        current_sm = WorkflowStateMachine(initial_state=current_plan.state)
+        execution_logs.clear()
+        log_event("Workflow initialized in DRAFT state (Run ID: " + current_plan.run_id + ").")
+        _persist_state()
+        return current_plan
 
 
 def init_failing_plan() -> WorkflowPlan:
-    global current_plan, current_sm
-    reset_mock_tools_state()
-    executor.reset()
+    global current_plan, current_sm, current_cancel_token, is_executing
+    with state_lock:
+        reset_mock_tools_state()
+        executor.reset(preserve_consumed=True)
+        current_cancel_token = None
+        is_executing = False
 
-    step1 = WorkflowStep(
-        step_id="step-fail-001",
-        name="Run Failing Tool Call",
-        tool_name="mock_task_checker",
-        inputs={},  # Missing required 'task_id' parameter causes ToolExecutionError
-        is_consequential=False,
-    )
-    current_plan = WorkflowPlan(
-        workflow_id="plan-fail-scenario",
-        description="Failing demonstration scenario to showcase FAILED state.",
-        steps=[step1],
-    )
-    current_sm = WorkflowStateMachine(initial_state=current_plan.state)
-    execution_logs.clear()
-    log_event("Failing workflow scenario initialized in DRAFT state.")
-    return current_plan
+        step1 = WorkflowStep(
+            step_id="step-fail-001",
+            name="Run Failing Tool Call",
+            tool_name="mock_task_checker",
+            inputs={},  # Missing required 'task_id' parameter causes ToolArgumentError
+            is_consequential=False,
+        )
+        current_plan = WorkflowPlan(
+            workflow_id="plan-fail-scenario",
+            description="Failing demonstration scenario to showcase FAILED state.",
+            steps=[step1],
+        )
+        current_sm = WorkflowStateMachine(initial_state=current_plan.state)
+        execution_logs.clear()
+        log_event("Failing workflow scenario initialized in DRAFT state.")
+        _persist_state()
+        return current_plan
+
+
+def authenticate_request(headers: Any) -> Optional[str]:
+    """
+    Verify local authentication from Authorization header (Bearer token or Basic auth).
+    Returns verified user identity string, or None if missing/invalid.
+    """
+    auth_header = (headers.get("Authorization") or "").strip()
+    if not auth_header:
+        return None
+
+    if auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+        with state_lock:
+            for valid_tok, identity in ACTIVE_AUTH_TOKENS.items():
+                if hmac.compare_digest(token, valid_tok):
+                    return identity
+        return None
+
+    if auth_header.startswith("Basic "):
+        encoded = auth_header[6:].strip()
+        try:
+            decoded = base64.b64decode(encoded).decode("utf-8")
+            username, password = decoded.split(":", 1)
+        except Exception:
+            return None
+        user_rec = LOCAL_AUTH_USERS.get(username)
+        if user_rec and hmac.compare_digest(password, user_rec["password"]):
+            return user_rec["identity"]
+        return None
+
+    return None
+
+
+def is_valid_host_header(host_header: Optional[str]) -> bool:
+    """Validate Host header to protect against DNS rebinding attacks."""
+    if not host_header:
+        return False
+    host_val = host_header.strip().lower()
+    if host_val.startswith("["):
+        # IPv6 literal e.g. [::1]:8000
+        end_bracket = host_val.find("]")
+        if end_bracket == -1:
+            return False
+        hostname = host_val[: end_bracket + 1]
+    else:
+        hostname = host_val.split(":", 1)[0]
+    return hostname in ALLOWED_HOSTNAMES
 
 
 HTML_PAGE = f"""<!DOCTYPE html>
@@ -143,21 +290,21 @@ HTML_PAGE = f"""<!DOCTYPE html>
     .badge-cancelled {{ background: #475569; color: #cbd5e1; }}
     .badge-failed {{ background: #b91c1c; color: #fecaca; }}
     @keyframes pulse {{ 0%, 100% {{ opacity: 1; }} 50% {{ opacity: 0.7; }} }}
-    
+
     .grid {{ display: grid; grid-template-columns: 2fr 1fr; gap: 20px; margin-bottom: 24px; }}
     .card {{ background: var(--card-bg); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }}
     .card h2 {{ font-size: 16px; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; }}
-    
+
     .state-flow {{ display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; padding: 12px; background: #0f172a; border-radius: 8px; }}
     .state-node {{ padding: 6px 12px; border-radius: 6px; font-size: 12px; font-weight: 600; background: #1e293b; color: #64748b; border: 1px solid var(--border); transition: all 0.2s ease; }}
     .state-node.active {{ background: var(--accent); color: #0f172a; border-color: var(--accent); font-weight: 700; box-shadow: 0 0 10px rgba(56, 189, 248, 0.4); }}
-    
+
     .step-item {{ background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 12px; }}
     .step-header {{ display: flex; justify-content: space-between; margin-bottom: 6px; }}
     .step-name {{ font-weight: 600; font-size: 14px; }}
     .step-meta {{ font-size: 12px; color: var(--text-muted); }}
     .step-output {{ background: #1e293b; padding: 8px 12px; border-radius: 4px; font-family: monospace; font-size: 12px; margin-top: 8px; color: #38bdf8; overflow-x: auto; }}
-    
+
     .btn {{ cursor: pointer; border: none; padding: 8px 14px; border-radius: 6px; font-weight: 600; font-size: 13px; transition: 0.15s ease; }}
     .btn-primary {{ background: var(--accent); color: #0f172a; }}
     .btn-primary:hover {{ background: var(--accent-hover); }}
@@ -166,17 +313,18 @@ HTML_PAGE = f"""<!DOCTYPE html>
     .btn-warning {{ background: var(--warning); color: #0f172a; }}
     .btn-outline {{ background: transparent; border: 1px solid var(--border); color: var(--text); }}
     .btn-outline:hover {{ background: #334155; }}
-    
+
     .approval-banner {{ background: #451a03; border: 1px solid #b45309; border-radius: 8px; padding: 16px; margin: 16px 0; }}
     .approval-banner h3 {{ color: #fde68a; font-size: 14px; margin-bottom: 6px; }}
     .approval-banner p {{ font-size: 13px; color: #fed7aa; margin-bottom: 12px; }}
     .approval-actions {{ display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }}
     .input-field {{ background: #1e293b; border: 1px solid var(--border); color: #fff; padding: 6px 10px; border-radius: 4px; font-size: 13px; }}
-    
+
+    .auth-bar {{ background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }}
     .tool-tag {{ display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; margin-right: 6px; }}
     .tag-safe {{ background: #064e3b; color: #6ee7b7; }}
     .tag-consequential {{ background: #7c2d12; color: #fdba74; }}
-    
+
     .logs-box {{ background: #0f172a; border-radius: 8px; padding: 12px; font-family: monospace; font-size: 12px; height: 260px; overflow-y: auto; color: #94a3b8; }}
     .logs-box p {{ margin-bottom: 4px; }}
     .logs-box span.ts {{ color: #64748b; margin-right: 8px; }}
@@ -187,10 +335,24 @@ HTML_PAGE = f"""<!DOCTYPE html>
     <header>
       <div class="title-group">
         <h1>AI Voice Co-Pilot — Agentic Workflow Engine (W4)</h1>
-        <p>Foundation: Typed Schemas (Pydantic), 7-State Lifecycle Machine, Safety Gate</p>
+        <p>Plan Validation, Tool Registry, Approval Policy, Safe Executor &amp; Persistence</p>
       </div>
       <div id="status-badge" class="badge badge-draft">DRAFT</div>
     </header>
+
+    <!-- Local Authentication Bar -->
+    <div class="auth-bar" id="auth-bar">
+      <div style="font-size: 13px;">
+        <strong>Local Auth:</strong>
+        <span id="auth-status-text" style="color: #fca5a5;">Not signed in (sign in required to approve/reject)</span>
+      </div>
+      <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;" id="auth-controls">
+        <input type="text" id="auth-username" class="input-field" value="reviewer" placeholder="Username" style="width: 120px;" />
+        <input type="password" id="auth-password" class="input-field" value="local-reviewer-pass" placeholder="Password" style="width: 150px;" />
+        <button class="btn btn-primary" id="login-btn" onclick="loginLocal()">Sign In</button>
+        <button class="btn btn-outline" id="logout-btn" style="display: none;" onclick="logoutLocal()">Sign Out</button>
+      </div>
+    </div>
 
     <!-- State Machine Visualizer (All 7 States) -->
     <div class="card" style="margin-bottom: 20px;">
@@ -221,6 +383,7 @@ HTML_PAGE = f"""<!DOCTYPE html>
             <button class="btn btn-outline" onclick="loadFailingScenario()">Failing Scenario</button>
             <button class="btn btn-outline" onclick="resetPlan()">Reset Plan</button>
             <button class="btn btn-warning" id="pause-btn" style="display: none;" onclick="pausePlan()">Pause</button>
+            <button class="btn btn-danger" id="cancel-btn" style="display: none;" onclick="cancelPlan()">Cancel</button>
             <button class="btn btn-primary" id="run-btn" onclick="executePlan()">Run / Resume</button>
           </div>
         </h2>
@@ -252,6 +415,8 @@ HTML_PAGE = f"""<!DOCTYPE html>
 
   <script>
     const SESSION_TOKEN = "{SESSION_TOKEN}";
+    let authBearerToken = null;
+    let verifiedIdentity = null;
 
     function escapeHtml(str) {{
       if (str === null || str === undefined) return '';
@@ -264,15 +429,50 @@ HTML_PAGE = f"""<!DOCTYPE html>
     }}
 
     async function apiPost(endpoint, body = {{}}) {{
+      const headers = {{
+        'Content-Type': 'application/json',
+        'X-Session-Token': SESSION_TOKEN
+      }};
+      if (authBearerToken) {{
+        headers['Authorization'] = `Bearer ${{authBearerToken}}`;
+      }}
       const res = await fetch(endpoint, {{
         method: 'POST',
-        headers: {{
-          'Content-Type': 'application/json',
-          'X-Session-Token': SESSION_TOKEN
-        }},
+        headers,
         body: JSON.stringify(body)
       }});
       return res;
+    }}
+
+    async function loginLocal() {{
+      const username = document.getElementById('auth-username').value.trim();
+      const password = document.getElementById('auth-password').value;
+      const res = await apiPost('/api/v1/auth/login', {{ username, password }});
+      const data = await res.json();
+      if (!res.ok) {{
+        alert(data.error || 'Login failed');
+        return;
+      }}
+      authBearerToken = data.token;
+      verifiedIdentity = data.identity;
+      document.getElementById('auth-status-text').innerHTML =
+        `<span style="color: #6ee7b7;">Signed in as <strong>${{escapeHtml(verifiedIdentity)}}</strong></span>`;
+      document.getElementById('login-btn').style.display = 'none';
+      document.getElementById('auth-username').style.display = 'none';
+      document.getElementById('auth-password').style.display = 'none';
+      document.getElementById('logout-btn').style.display = 'inline-block';
+      fetchState();
+    }}
+
+    function logoutLocal() {{
+      authBearerToken = null;
+      verifiedIdentity = null;
+      document.getElementById('auth-status-text').innerHTML =
+        `<span style="color: #fca5a5;">Not signed in (sign in required to approve/reject)</span>`;
+      document.getElementById('login-btn').style.display = 'inline-block';
+      document.getElementById('auth-username').style.display = 'inline-block';
+      document.getElementById('auth-password').style.display = 'inline-block';
+      document.getElementById('logout-btn').style.display = 'none';
     }}
 
     async function fetchState() {{
@@ -286,8 +486,8 @@ HTML_PAGE = f"""<!DOCTYPE html>
     }}
 
     function render(data) {{
-      const {{ plan, state, pending_approval, logs }} = data;
-      
+      const {{ plan, state, pending_approval, logs, session_id }} = data;
+
       const badge = document.getElementById('status-badge');
       badge.textContent = escapeHtml(state.toUpperCase());
       badge.className = `badge badge-${{state}}`;
@@ -300,14 +500,18 @@ HTML_PAGE = f"""<!DOCTYPE html>
         }}
       }});
 
-      // Show Pause button when running
       const pauseBtn = document.getElementById('pause-btn');
       if (pauseBtn) {{
         pauseBtn.style.display = (state === 'running') ? 'inline-block' : 'none';
       }}
+      const cancelBtn = document.getElementById('cancel-btn');
+      if (cancelBtn) {{
+        const cancellable = ['draft', 'awaiting_approval', 'running', 'paused'].includes(state);
+        cancelBtn.style.display = cancellable ? 'inline-block' : 'none';
+      }}
 
       document.getElementById('plan-info').innerHTML = `
-        <strong>Description:</strong> ${{escapeHtml(plan.description)}} &nbsp;|&nbsp; 
+        <strong>Description:</strong> ${{escapeHtml(plan.description)}} &nbsp;|&nbsp;
         <strong>Workflow ID:</strong> ${{escapeHtml(plan.workflow_id)}} &nbsp;|&nbsp;
         <strong>Run ID:</strong> <code>${{escapeHtml(plan.run_id)}}</code>
       `;
@@ -319,7 +523,7 @@ HTML_PAGE = f"""<!DOCTYPE html>
         const tagHtml = isConsequential
           ? '<span class="tool-tag tag-consequential">CONSEQUENTIAL</span>'
           : '<span class="tool-tag tag-safe">SAFE</span>';
-        
+
         let outputHtml = '';
         if (step.output) {{
           outputHtml = `<div class="step-output"><strong>Output:</strong> ${{escapeHtml(JSON.stringify(step.output, null, 2))}}</div>`;
@@ -343,19 +547,24 @@ HTML_PAGE = f"""<!DOCTYPE html>
       const approvalDiv = document.getElementById('approval-section');
       if (pending_approval) {{
         approvalDiv.style.display = 'block';
+        const identityBadge = verifiedIdentity
+          ? `<span style="color: #6ee7b7; font-size: 13px;">Authenticated Approver: <strong>${{escapeHtml(verifiedIdentity)}}</strong></span>`
+          : `<span style="color: #fca5a5; font-size: 13px;">Sign in above to authorize</span>`;
         approvalDiv.innerHTML = `
           <div class="approval-banner">
             <h3>Human-in-the-Loop Safety Gate Triggered</h3>
-            <p><strong>Step:</strong> ${{escapeHtml(pending_approval.step_id)}} &nbsp;|&nbsp; 
-               <strong>Tool:</strong> <code>${{escapeHtml(pending_approval.tool_name)}}</code><br>
+            <p><strong>Step:</strong> ${{escapeHtml(pending_approval.step_id)}} &nbsp;|&nbsp;
+               <strong>Tool:</strong> <code>${{escapeHtml(pending_approval.tool_name)}}</code> &nbsp;|&nbsp;
+               <strong>Risk Level:</strong> ${{escapeHtml(pending_approval.contract_risk_level || 'C')}}<br>
                <strong>Reason:</strong> ${{escapeHtml(pending_approval.reason)}}<br>
+               <strong>Expires At:</strong> <code>${{escapeHtml(pending_approval.expires_at || 'N/A')}}</code><br>
                <strong>Inputs:</strong> <code>${{escapeHtml(JSON.stringify(pending_approval.inputs))}}</code>
             </p>
             <div class="approval-actions">
-              <label style="font-size: 12px; color: #fde68a;">Approver Identity:</label>
-              <input type="text" id="reviewer-identity" class="input-field" value="Suhani A (SDE 3)" style="width: 170px;" />
-              <button class="btn btn-success" onclick="resolveApproval('${{escapeHtml(pending_approval.approval_id)}}', 'approve')">Approve & Proceed</button>
-              <button class="btn btn-danger" onclick="resolveApproval('${{escapeHtml(pending_approval.approval_id)}}', 'reject')">Reject & Halt</button>
+              ${{identityBadge}}
+              <input type="text" id="approval-feedback" class="input-field" placeholder="Optional feedback..." style="width: 200px;" />
+              <button class="btn btn-success" id="approve-btn" onclick="resolveApproval('${{escapeHtml(session_id)}}', '${{escapeHtml(pending_approval.approval_id)}}', '${{escapeHtml(pending_approval.tool_name)}}', '${{escapeHtml(pending_approval.contract_risk_level || 'C')}}', 'approved')">Approve &amp; Proceed</button>
+              <button class="btn btn-danger" id="reject-btn" onclick="resolveApproval('${{escapeHtml(session_id)}}', '${{escapeHtml(pending_approval.approval_id)}}', '${{escapeHtml(pending_approval.tool_name)}}', '${{escapeHtml(pending_approval.contract_risk_level || 'C')}}', 'rejected')">Reject &amp; Halt</button>
             </div>
           </div>
         `;
@@ -380,7 +589,7 @@ HTML_PAGE = f"""<!DOCTYPE html>
 
       // Update logs safely
       const logsDiv = document.getElementById('logs-container');
-      logsDiv.innerHTML = logs.map(l => `<p><span class="ts">></span>${{escapeHtml(l)}}</p>`).join('');
+      logsDiv.innerHTML = logs.map(l => `<p><span class="ts">&gt;</span>${{escapeHtml(l)}}</p>`).join('');
       logsDiv.scrollTop = logsDiv.scrollHeight;
     }}
 
@@ -398,6 +607,15 @@ HTML_PAGE = f"""<!DOCTYPE html>
       fetchState();
     }}
 
+    async function cancelPlan() {{
+      const res = await apiPost('/api/v1/agent/cancel');
+      if (!res.ok) {{
+        const err = await res.json();
+        alert(err.error || 'Cancel failed');
+      }}
+      fetchState();
+    }}
+
     async function resetPlan() {{
       await apiPost('/api/v1/agent/reset');
       fetchState();
@@ -408,15 +626,21 @@ HTML_PAGE = f"""<!DOCTYPE html>
       fetchState();
     }}
 
-    async function resolveApproval(approvalId, decision) {{
-      const approverInput = document.getElementById('reviewer-identity');
-      const reviewer = approverInput ? approverInput.value.trim() : 'User';
-      
+    async function resolveApproval(sessionId, actionId, toolName, riskLevel, decision) {{
+      if (!authBearerToken) {{
+        alert('Please sign in first using the Local Auth bar.');
+        return;
+      }}
+      const feedbackEl = document.getElementById('approval-feedback');
+      const feedback = feedbackEl ? feedbackEl.value.trim() : '';
+
       const res = await apiPost('/api/v1/approvals', {{
-        approval_id: approvalId,
+        session_id: sessionId,
+        action_id: actionId,
+        tool_name: toolName,
+        risk_level: riskLevel,
         decision: decision,
-        by: reviewer,
-        comment: decision === 'approve' ? `Approved by ${{reviewer}}` : `Denied by ${{reviewer}}`
+        user_feedback: feedback || (decision === 'approved' ? 'Approved via dashboard' : 'Rejected via dashboard')
       }});
       if (!res.ok) {{
         const err = await res.json();
@@ -439,14 +663,22 @@ class WorkflowHTTPHandler(BaseHTTPRequestHandler):
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
-        # No permissive CORS
         self.end_headers()
         self.wfile.write(payload)
 
+    def _check_host(self) -> bool:
+        if not is_valid_host_header(self.headers.get("Host")):
+            self._send_json(403, {"error": "Forbidden: Invalid or missing Host header"})
+            return False
+        return True
+
     def do_GET(self) -> None:
-        global current_plan, current_sm
-        if current_plan is None:
-            init_demo_plan()
+        if not self._check_host():
+            return
+
+        with state_lock:
+            if current_plan is None:
+                init_demo_plan()
 
         if self.path == "/" or self.path.startswith("/?"):
             body = HTML_PAGE.encode("utf-8")
@@ -461,7 +693,7 @@ class WorkflowHTTPHandler(BaseHTTPRequestHandler):
             self._send_json(200, {
                 "status": "healthy",
                 "service": "agentic-workflow-engine",
-                "version": "1.0.0"
+                "version": "1.0.0",
             })
             return
 
@@ -471,6 +703,7 @@ class WorkflowHTTPHandler(BaseHTTPRequestHandler):
                     "description": spec.description,
                     "is_consequential": spec.is_consequential,
                     "risk_level": spec.risk_level.value,
+                    "required_scopes": spec.required_scopes,
                     "input_requirements": spec.input_requirements,
                 }
                 for name, spec in registry.available_tools.items()
@@ -479,47 +712,57 @@ class WorkflowHTTPHandler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/api/v1/state":
-            pending_appr = None
-            for req in reversed(list(executor.approval_requests.values())):
-                if (req.workflow_id == current_plan.workflow_id and 
-                    req.run_id == current_plan.run_id and 
-                    req.status == ApprovalStatus.PENDING):
-                    pending_appr = req.to_dict()
-                    break
+            with state_lock:
+                pending_appr = None
+                for req in reversed(list(executor.approval_requests.values())):
+                    if (
+                        req.workflow_id == current_plan.workflow_id
+                        and req.run_id == current_plan.run_id
+                        and req.status == ApprovalStatus.PENDING
+                    ):
+                        pending_appr = req.to_dict()
+                        pending_appr["contract_risk_level"] = RISK_LEVEL_TO_CONTRACT.get(req.risk_level, "C")
+                        break
 
-            error_msg = None
-            if current_sm.current_state == WorkflowState.FAILED:
-                failed_step = next((s for s in current_plan.steps if s.error), None)
-                if failed_step:
-                    error_msg = failed_step.error
-                elif current_sm.history:
-                    error_msg = current_sm.history[-1].reason
+                error_msg = None
+                if current_sm.current_state == WorkflowState.FAILED:
+                    failed_step = next((s for s in current_plan.steps if s.error), None)
+                    if failed_step:
+                        error_msg = failed_step.error
+                    elif current_sm.history:
+                        error_msg = current_sm.history[-1].reason
 
-            self._send_json(200, {
-                "plan": current_plan.to_dict(),
-                "state": current_sm.current_state.value,
-                "pending_approval": pending_appr,
-                "error_message": error_msg,
-                "logs": execution_logs,
-            })
+                snapshot = {
+                    "session_id": current_session_id,
+                    "plan": current_plan.to_dict(),
+                    "state": current_sm.current_state.value,
+                    "pending_approval": pending_appr,
+                    "error_message": error_msg,
+                    "logs": list(execution_logs),
+                }
+            self._send_json(200, snapshot)
             return
 
         self._send_json(404, {"error": "Not Found"})
 
     def do_POST(self) -> None:
-        global current_plan, current_sm
-        if current_plan is None:
-            init_demo_plan()
+        global current_cancel_token, is_executing
+        if not self._check_host():
+            return
 
-        # Fix 2: Require Content-Type application/json
+        with state_lock:
+            if current_plan is None:
+                init_demo_plan()
+
+        # Require Content-Type application/json
         content_type = self.headers.get("Content-Type", "")
         if "application/json" not in content_type:
             self._send_json(415, {"error": "Unsupported Media Type: Content-Type must be application/json"})
             return
 
-        # Fix 2: Validate CSRF session token
+        # Validate CSRF session token
         client_token = self.headers.get("X-Session-Token", "")
-        if not client_token or client_token != SESSION_TOKEN:
+        if not client_token or not hmac.compare_digest(client_token, SESSION_TOKEN):
             self._send_json(403, {"error": "Forbidden: Invalid or missing X-Session-Token header"})
             return
 
@@ -528,10 +771,25 @@ class WorkflowHTTPHandler(BaseHTTPRequestHandler):
         try:
             data = json.loads(body) if body else {}
         except Exception:
-            data = {}
+            self._send_json(400, {"error": "Invalid JSON body"})
+            return
+
+        if self.path == "/api/v1/auth/login":
+            username = str(data.get("username", "")).strip()
+            password = str(data.get("password", ""))
+            user_rec = LOCAL_AUTH_USERS.get(username)
+            if not user_rec or not hmac.compare_digest(password, user_rec["password"]):
+                self._send_json(401, {"error": "Unauthorized: Invalid username or password"})
+                return
+            token = secrets.token_hex(24)
+            with state_lock:
+                ACTIVE_AUTH_TOKENS[token] = user_rec["identity"]
+            self._send_json(200, {"token": token, "identity": user_rec["identity"]})
+            return
 
         if self.path == "/api/v1/agent/reset":
-            init_demo_plan()
+            ttl = data.get("approval_ttl_seconds")
+            init_demo_plan(approval_ttl_seconds=int(ttl) if ttl is not None else None)
             self._send_json(200, {"message": "Plan reset to DRAFT."})
             return
 
@@ -541,67 +799,265 @@ class WorkflowHTTPHandler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/api/v1/agent/pause":
-            if current_sm.current_state == WorkflowState.RUNNING:
-                executor.pause(current_plan, current_sm)
-                log_event("Workflow PAUSED by user.")
-                self._send_json(200, {"message": "Workflow paused.", "state": current_sm.current_state.value})
-            else:
-                self._send_json(400, {"error": f"Cannot pause workflow in '{current_sm.current_state.value}' state."})
+            with state_lock:
+                if current_sm.current_state == WorkflowState.RUNNING:
+                    executor.pause(current_plan, current_sm)
+                    log_event("Workflow PAUSED by user.")
+                    _persist_state()
+                    self._send_json(200, {"message": "Workflow paused.", "state": current_sm.current_state.value})
+                else:
+                    self._send_json(400, {"error": f"Cannot pause workflow in '{current_sm.current_state.value}' state."})
+            return
+
+        if self.path == "/api/v1/agent/cancel":
+            with state_lock:
+                if current_sm.is_terminal():
+                    self._send_json(400, {"error": f"Cannot cancel workflow in terminal state '{current_sm.current_state.value}'."})
+                    return
+                if current_cancel_token is not None:
+                    current_cancel_token.cancel()
+                if current_sm.current_state != WorkflowState.RUNNING:
+                    result = executor.cancel(current_plan, current_sm, reason="Workflow cancelled via API.")
+                    log_event("Workflow CANCELLED by user.")
+                    _persist_state()
+                    self._send_json(200, {"message": "Workflow cancelled.", "state": result.final_state.value, "result": result.to_dict()})
+                    return
+
+            # Running in another thread: wait briefly for cancellation to settle
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                with state_lock:
+                    if not is_executing or current_sm.current_state == WorkflowState.CANCELLED:
+                        break
+                time.sleep(0.05)
+
+            with state_lock:
+                if not current_sm.is_terminal():
+                    executor.cancel(current_plan, current_sm, reason="Workflow cancelled via API.")
+                log_event("Workflow CANCELLED by user.")
+                _persist_state()
+                self._send_json(200, {"message": "Workflow cancelled.", "state": current_sm.current_state.value})
             return
 
         if self.path == "/api/v1/agent/run":
-            if current_sm.is_terminal():
-                msg = f"Cannot run: Workflow is in terminal state '{current_sm.current_state.value}'. Click Reset Plan."
-                log_event(f"REJECTED: {msg}")
-                self._send_json(400, {"error": msg})
-                return
+            with state_lock:
+                if current_sm.is_terminal():
+                    msg = f"Cannot run: Workflow is in terminal state '{current_sm.current_state.value}'. Click Reset Plan."
+                    log_event(f"REJECTED: {msg}")
+                    self._send_json(400, {"error": msg})
+                    return
+                if is_executing:
+                    self._send_json(409, {"error": "Conflict: Workflow is already executing."})
+                    return
+                is_executing = True
+                token = CancellationToken()
+                current_cancel_token = token
+                plan_ref = current_plan
+                sm_ref = current_sm
+                log_event(f"Executing workflow (State: {sm_ref.current_state.value})...")
 
-            log_event(f"Executing workflow (State: {current_sm.current_state.value})...")
             try:
-                result = executor.execute(current_plan, current_sm)
-                log_event(f"Execution complete. State is now: {result.final_state.value.upper()}. Executed: {result.executed_step_ids}")
+                result = executor.execute(
+                    plan_ref,
+                    sm_ref,
+                    granted_scopes=DEFAULT_GRANTED_SCOPES,
+                    cancellation_token=token,
+                )
+                with state_lock:
+                    log_event(
+                        f"Execution complete. State is now: {result.final_state.value.upper()}. "
+                        f"Executed: {result.executed_step_ids}"
+                    )
+                    _persist_state()
+                self._send_json(200, result.to_dict())
+            except PlanValidationError as exc:
+                # Deliberate validation failure scenario (e.g. failing_scenario) transitions to FAILED
+                with state_lock:
+                    for step in plan_ref.steps:
+                        if step.status == StepStatus.PENDING:
+                            step.status = StepStatus.FAILED
+                            step.error = str(exc)
+                            break
+                    if not sm_ref.is_terminal():
+                        sm_ref.transition_to(WorkflowState.FAILED, reason=str(exc))
+                    plan_ref.state = sm_ref.current_state
+                    result = executor._build_result(
+                        plan_ref,
+                        sm_ref,
+                        [s.step_id for s in plan_ref.steps if s.status == StepStatus.COMPLETED],
+                        {s.step_id: s.output for s in plan_ref.steps if s.status == StepStatus.COMPLETED},
+                        datetime.now(timezone.utc).isoformat(),
+                        error=str(exc),
+                    )
+                    log_event(f"Execution failed validation: {str(exc)}")
+                    _persist_state()
                 self._send_json(200, result.to_dict())
             except Exception as e:
-                log_event(f"Execution failed with error: {str(e)}")
+                with state_lock:
+                    log_event(f"Execution failed with error: {str(e)}")
+                    _persist_state()
                 self._send_json(400, {"error": str(e)})
+            finally:
+                with state_lock:
+                    is_executing = False
+                    current_cancel_token = None
             return
 
         if self.path == "/api/v1/approvals":
-            req_id = data.get("approval_id") or data.get("request_id")
+            # 1. Require authenticated local identity (401 Unauthorized)
+            auth_identity = authenticate_request(self.headers)
+            if not auth_identity:
+                self._send_json(401, {"error": "Unauthorized: Missing or invalid authentication token"})
+                return
+
+            # 2. Validate decision first (400 Bad Request per docs/api-contracts/approvals.md)
             decision = data.get("decision")
-            by = data.get("by")
-            comment = data.get("comment", "")
-
-            # Fix 2: Decision must be strictly 'approve' or 'reject'
-            if decision not in ("approve", "reject"):
-                self._send_json(400, {"error": "Invalid or missing decision: must be exactly 'approve' or 'reject'"})
+            if decision not in ("approved", "rejected"):
+                self._send_json(400, {"error": "Invalid decision: must be strictly 'approved' or 'rejected'"})
                 return
 
-            if not req_id:
-                self._send_json(400, {"error": "Missing required 'approval_id'"})
+            # 3. Validate required contract fields (422 Unprocessable Entity)
+            session_id = data.get("session_id")
+            action_id = data.get("action_id")
+            tool_name = data.get("tool_name")
+            risk_level = data.get("risk_level")
+            user_feedback = data.get("user_feedback") or ""
+
+            if (
+                not isinstance(session_id, str) or not session_id.strip()
+                or not isinstance(action_id, str) or not action_id.strip()
+                or not isinstance(tool_name, str) or not tool_name.strip()
+                or risk_level not in VALID_CONTRACT_RISK_LEVELS
+            ):
+                self._send_json(
+                    422,
+                    {"error": "Unprocessable Entity: session_id, action_id, tool_name, and risk_level (A/B/C/D) are required."},
+                )
                 return
 
-            # Fix 2: Wrap in try/except for KeyError, ValueError, InvalidStateTransitionError
+            with state_lock:
+                if session_id != current_session_id:
+                    self._send_json(404, {"error": f"Not Found: Unknown session_id '{session_id}'"})
+                    return
+
+                # Locate approval request by approval_id or step_id in current run
+                req: Optional[ApprovalRequest] = executor.approval_requests.get(action_id)
+                if req is None:
+                    for candidate in reversed(list(executor.approval_requests.values())):
+                        if (
+                            candidate.step_id == action_id
+                            and candidate.workflow_id == current_plan.workflow_id
+                            and candidate.run_id == current_plan.run_id
+                        ):
+                            req = candidate
+                            break
+
+                if req is None:
+                    self._send_json(404, {"error": f"Not Found: Unknown action_id '{action_id}'"})
+                    return
+
+                expected_risk = RISK_LEVEL_TO_CONTRACT.get(req.risk_level, "C")
+                if req.tool_name != tool_name or risk_level != expected_risk:
+                    self._send_json(
+                        422,
+                        {"error": "Unprocessable Entity: tool_name or risk_level does not match pending action."},
+                    )
+                    return
+
+                # Check expiry / already resolved -> 409 Conflict
+                if req.status == ApprovalStatus.EXPIRED or req.is_expired():
+                    req.expire()
+                    executor._record_audit_event(
+                        event_type="expired",
+                        workflow_id=req.workflow_id,
+                        run_id=req.run_id,
+                        step_id=req.step_id,
+                        tool_name=req.tool_name,
+                        approval_id=req.approval_id,
+                        actor=auth_identity,
+                        outcome="Approval expired before decision",
+                    )
+                    for step in current_plan.steps:
+                        if step.step_id == req.step_id and step.status == StepStatus.AWAITING_APPROVAL:
+                            step.status = StepStatus.CANCELLED
+                            step.error = f"Approval '{req.approval_id}' expired."
+                    if not current_sm.is_terminal():
+                        current_sm.transition_to(WorkflowState.CANCELLED, reason="Approval expired.")
+                    current_plan.state = current_sm.current_state
+                    _persist_state()
+                    self._send_json(
+                        409,
+                        {
+                            "error": "Conflict: Approval request has expired.",
+                            "approval_id": req.approval_id,
+                            "session_id": session_id,
+                            "action_id": action_id,
+                            "status": "expired",
+                        },
+                    )
+                    return
+
+                if req.status != ApprovalStatus.PENDING or req.is_consumed or req.approval_id in executor.consumed_approval_ids:
+                    self._send_json(
+                        409,
+                        {"error": f"Conflict: Action has already been resolved ({req.status.value})."},
+                    )
+                    return
+
+                try:
+                    if decision == "approved":
+                        executor.approve_request(req.approval_id, by=auth_identity, comment=user_feedback)
+                        log_event(
+                            f"APPROVAL GRANTED for '{req.approval_id}' by {auth_identity}. "
+                            f"Feedback: {user_feedback or 'None'}"
+                        )
+                    else:
+                        executor.reject_request(req.approval_id, by=auth_identity, comment=user_feedback)
+                        log_event(
+                            f"APPROVAL DENIED for '{req.approval_id}' by {auth_identity}. "
+                            f"Feedback: {user_feedback or 'None'}"
+                        )
+
+                    plan_ref = current_plan
+                    sm_ref = current_sm
+                    token = CancellationToken()
+                    current_cancel_token = token
+                    is_executing = True
+                except Exception as exc:
+                    self._send_json(500, {"error": f"Internal error recording approval: {exc}"})
+                    return
+
             try:
-                if decision == "approve":
-                    executor.approve_request(req_id, by=by, comment=comment)
-                    log_event(f"APPROVAL GRANTED for '{req_id}' by {by or 'Reviewer'}. Reason: {comment or 'None'}")
-                else:
-                    executor.reject_request(req_id, by=by, comment=comment)
-                    log_event(f"APPROVAL DENIED for '{req_id}' by {by or 'Reviewer'}. Reason: {comment or 'None'}")
-
-                # Automatically resume execution following approval/rejection
-                result = executor.execute(current_plan, current_sm)
-                log_event(f"Workflow resumed. Final State: {result.final_state.value.upper()}")
-                self._send_json(200, {"approval_status": decision, "result": result.to_dict()})
-            except KeyError as e:
-                self._send_json(404, {"error": f"Unknown approval request ID: {str(e)}"})
-            except ValueError as e:
-                self._send_json(400, {"error": f"Invalid approval operation: {str(e)}"})
+                result = executor.execute(
+                    plan_ref,
+                    sm_ref,
+                    granted_scopes=DEFAULT_GRANTED_SCOPES,
+                    cancellation_token=token,
+                )
+                with state_lock:
+                    log_event(f"Workflow resumed. Final State: {result.final_state.value.upper()}")
+                    _persist_state()
+                self._send_json(
+                    200,
+                    {
+                        "approval_id": req.approval_id,
+                        "session_id": session_id,
+                        "action_id": action_id,
+                        "decision": decision,
+                        "status": "confirmed",
+                        "timestamp": req.resolved_at or datetime.now(timezone.utc).isoformat(),
+                        "approved_by": auth_identity,
+                        "result": result.to_dict(),
+                    },
+                )
             except InvalidStateTransitionError as e:
-                self._send_json(400, {"error": f"Invalid state transition: {str(e)}"})
+                self._send_json(409, {"error": f"Conflict: Invalid state transition: {str(e)}"})
             except Exception as e:
                 self._send_json(500, {"error": f"Execution error: {str(e)}"})
+            finally:
+                with state_lock:
+                    is_executing = False
+                    current_cancel_token = None
             return
 
         self._send_json(404, {"error": "Not Found"})
@@ -611,13 +1067,14 @@ class WorkflowHTTPHandler(BaseHTTPRequestHandler):
 
 
 def run_server(port: int = SERVER_PORT):
-    init_demo_plan()
+    if not restore_state_from_disk():
+        init_demo_plan()
     server_address = (BIND_HOST, port)
-    httpd = HTTPServer(server_address, WorkflowHTTPHandler)
-    print(f"\n=======================================================")
-    print(f"  Agentic Workflow Engine Server running at:")
+    httpd = ThreadingHTTPServer(server_address, WorkflowHTTPHandler)
+    print("\n=======================================================")
+    print("  Agentic Workflow Engine Server running at:")
     print(f"  --> http://{BIND_HOST}:{port}")
-    print(f"=======================================================\n")
+    print("=======================================================\n")
     httpd.serve_forever()
 
 
