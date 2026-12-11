@@ -65,3 +65,42 @@ class SessionValidationError(AppError):
             retryable=False,
             details=details,
         )
+
+
+class RateLimitExceededError(AppError):
+    """Raised when request rate limit is exceeded."""
+
+    def __init__(self, message: str = "Rate limit exceeded. Please retry after the cooldown period.", details: Optional[Any] = None):
+        super().__init__(
+            status_code=429,
+            code="RATE_LIMIT_EXCEEDED",
+            message_safe_for_user=message,
+            retryable=True,
+            details=details,
+        )
+
+
+class UnauthorizedError(AppError):
+    """Raised when request lacks valid authentication outside the local boundary."""
+
+    def __init__(self, message: str = "Unauthorized: Invalid or missing authentication credentials.", details: Optional[Any] = None):
+        super().__init__(
+            status_code=401,
+            code="UNAUTHORIZED",
+            message_safe_for_user=message,
+            retryable=False,
+            details=details,
+        )
+
+
+class ForbiddenError(AppError):
+    """Raised when request is forbidden by authorization policy or approval gate."""
+
+    def __init__(self, message: str = "Forbidden: Operation not permitted by authorization or policy gate.", details: Optional[Any] = None):
+        super().__init__(
+            status_code=403,
+            code="FORBIDDEN",
+            message_safe_for_user=message,
+            retryable=False,
+            details=details,
+        )
