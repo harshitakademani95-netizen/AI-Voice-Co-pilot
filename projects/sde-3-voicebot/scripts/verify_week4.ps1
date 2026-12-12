@@ -85,7 +85,10 @@ try {
     Add-Gate 8 "Pytest timeouts and bounded streams" ($(if ($g8Ok) { "PASS" } else { "FAIL" })) ("pytest_timeout=$HasPytestTimeout ; " + ($runSummaries -join " ; "))
 
     # 9. CI workflow validation (structure, matrix, requirements.txt, --timeout=10, no skips)
-    $ciText = if (Test-Path ".github\workflows\week4-ci.yml") { Get-Content ".github\workflows\week4-ci.yml" -Raw } else { "" }
+    $rootCiPath = "..\..\.github\workflows\week4-ci.yml"
+    $localCiPath = ".github\workflows\week4-ci.yml"
+    $ciPath = if (Test-Path $rootCiPath) { $rootCiPath } elseif (Test-Path $localCiPath) { $localCiPath } else { "" }
+    $ciText = if ($ciPath) { Get-Content $ciPath -Raw } else { "" }
     $ciOk = (
         $ciText -match "(?m)^name:" -and
         $ciText -match "(?m)^on:" -and
@@ -96,7 +99,7 @@ try {
         $ciText -match "pytest.*--timeout=10" -and
         $ciText -notmatch "--skip|-k\s+['""]not"
     )
-    Add-Gate 9 "CI workflow validation" ($(if ($ciOk) { "PASS" } else { "FAIL" })) ".github/workflows/week4-ci.yml"
+    Add-Gate 9 "CI workflow validation" ($(if ($ciOk) { "PASS" } else { "FAIL" })) $(if ($ciPath) { $ciPath } else { ".github/workflows/week4-ci.yml missing" })
 
     # 10. README and known limitations
     $rmText = if (Test-Path "README.md") { Get-Content "README.md" -Raw } else { "" }
@@ -135,14 +138,14 @@ try {
     $dupSchemas = ($schemaDefs | Group-Object | Where-Object { $_.Count -gt 1 }).Count
     $branch = (git branch --show-current).Trim()
     $reqScripts = (Test-Path "scripts\clean_clone_check.ps1") -and (Test-Path "scripts\clean_clone_check.sh") -and (Test-Path "scripts\demo.ps1") -and (Test-Path "scripts\demo.sh") -and (Test-Path "scripts\verify_week4.ps1") -and (Test-Path "scripts\verify_week4.sh")
-    $g12Ok = ($skips.Count -eq 0 -and $dupSchemas -eq 0 -and $branch -eq "feature/w5-backend" -and $reqScripts)
+    $g12Ok = ($skips.Count -eq 0 -and $dupSchemas -eq 0 -and ($branch -in @("feature/w5-backend", "feature/week4-backend-clean")) -and $reqScripts)
     Add-Gate 12 "Test integrity, schema uniqueness and Git state" ($(if ($g12Ok) { "PASS" } else { "FAIL" })) "skips=$($skips.Count), dupSchemas=$dupSchemas, branch=$branch, scripts=$reqScripts"
 } finally {
     Pop-Location
 }
 
 $Gates | Format-Table -AutoSize -Wrap
-$failedCount = ($Gates | Where-Object { $_.Result -ne "PASS" }).Count
+$failedCount = @($Gates | Where-Object { $_.Result -ne "PASS" }).Count
 if ($failedCount -gt 0) {
     Write-Error "$failedCount verification gate(s) did not pass."
     exit 1

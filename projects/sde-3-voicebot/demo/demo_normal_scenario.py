@@ -48,8 +48,8 @@ def _start_live_server(port: int) -> subprocess.Popen:
         [sys.executable, "-m", "uvicorn", "src.app:app", "--host", "127.0.0.1", "--port", str(port)],
         cwd=str(PROJECT_DIR),
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         text=True,
     )
     deadline = time.time() + 15.0
