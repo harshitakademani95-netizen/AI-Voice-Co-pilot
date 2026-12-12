@@ -53,7 +53,6 @@ cover/
 
 # Virtual Environments
 .venv/
-.venv*/
 venv/
 ENV/
 env/
@@ -72,24 +71,10 @@ venv.bak/
 *.webm
 *.png
 *.jpg
-*.jpeg
-*.webp
-*.bmp
-*.gif
-*.heic
-*.tiff
-*.mov
 *.mp4
-screenshots/
 recordings/
 audio_cache/
-
-# PDF files under screenshot/recording directories only
-screenshots/**/*.pdf
-recordings/**/*.pdf
-
-# Allow .env.example (template without real secrets)
-!.env.example
+screenshots/
 
 # Logs
 *.log

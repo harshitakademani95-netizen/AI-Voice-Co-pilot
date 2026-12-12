@@ -12,7 +12,7 @@ Same input bytes + format + chunk settings -> 100% identical AudioChunks every r
 from __future__ import annotations
 
 import math
-from typing import Any, Generator, Iterator, List, Optional
+from typing import Generator, Iterator, List, Optional
 
 from src.schemas.audio import AudioChunk, AudioError, AudioFormat
 

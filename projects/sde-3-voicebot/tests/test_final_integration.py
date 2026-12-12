@@ -34,7 +34,7 @@ for p in (_WEB_DIR, _SRC_DIR, _PROJECT_ROOT):
 # W1 Audio & STT Imports
 from src.schemas.audio import AudioChunk, AudioFormat
 from voice_stt.fixtures import get_fixture_a_normal
-from voice_stt.fake_transcriber import DeterministicFakeTranscriber, ScriptedTranscriber
+from voice_stt.fake_transcriber import DeterministicFakeTranscriber
 from voice_stt.schemas import TranscriptEventType
 
 # W3 Context & Reasoning Imports
@@ -51,6 +51,7 @@ from src.context.schemas import (
 from src.context.capture_adapter import OptInCaptureAdapter
 from src.context.observation_generator import ObservationGenerator
 from src.context.bounded_builder import BoundedContextBuilder, BoundedContextConfig
+from src.context.scripted_transcriber import ScriptedTranscriber
 from src.prompts.versioned_prompts import build_versioned_prompt
 from src.reasoning.llm_client import LLMClientAdapter, LLMClientConfig, MockLLMClient
 from src.reasoning.mock_engine import MockReasoningEngine

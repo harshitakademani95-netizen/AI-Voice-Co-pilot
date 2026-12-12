@@ -1,5 +1,4 @@
 """FastAPI Application factory and configuration."""
-import logging
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -13,14 +12,12 @@ from src.core.middleware import (
     http_exception_handler,
     validation_exception_handler,
 )
-from src.core.security import install_redacting_log_filter
 from src.routes.health import router as health_router
 from src.routes.sessions import router as sessions_router
 
 
 def create_app() -> FastAPI:
     """Builds and configures the FastAPI application instance."""
-    install_redacting_log_filter()
     app = FastAPI(
         title=settings.app_name,
         version=settings.version,
@@ -33,11 +30,8 @@ def create_app() -> FastAPI:
     app.add_middleware(RequestCorrelationMiddleware)
 
     # 2. Register exception handlers for typed error envelopes
-    # pyrefly: ignore[bad-argument-type]
     app.add_exception_handler(AppError, app_error_handler)
-    # pyrefly: ignore[bad-argument-type]
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
-    # pyrefly: ignore[bad-argument-type]
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(Exception, handle_unhandled_exception)
 

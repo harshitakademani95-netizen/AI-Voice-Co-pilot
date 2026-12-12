@@ -12,12 +12,14 @@ from src.core.middleware import (
     http_exception_handler,
     validation_exception_handler,
 )
+from src.core.security import install_redacting_log_filter
 from src.routes.health import router as health_router
 from src.routes.sessions import router as sessions_router
 
 
 def create_app() -> FastAPI:
     """Builds and configures the FastAPI application instance."""
+    install_redacting_log_filter()
     app = FastAPI(
         title=settings.app_name,
         version=settings.version,

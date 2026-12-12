@@ -34,7 +34,6 @@ for p in (_WEB_DIR, _SRC_DIR, _PROJECT_ROOT):
         sys.path.insert(0, p_str)
 
 from src.schemas.audio import AudioChunk, AudioFormat
-from voice_stt.fake_transcriber import ScriptedTranscriber
 from voice_stt.schemas import TranscriptEventType
 
 from src.context.schemas import (
@@ -53,6 +52,7 @@ from src.context.capture_adapter import (
 )
 from src.context.observation_generator import ObservationGenerator
 from src.context.bounded_builder import BoundedContextBuilder, BoundedContextConfig
+from src.context.scripted_transcriber import ScriptedTranscriber
 from src.prompts.versioned_prompts import build_versioned_prompt
 from src.reasoning.llm_client import LLMClientAdapter, LLMClientConfig, MockLLMClient
 from src.reasoning.mock_engine import MockReasoningEngine
