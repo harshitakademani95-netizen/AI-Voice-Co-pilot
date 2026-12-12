@@ -1,0 +1,63 @@
+name: AI Voice Co-Pilot CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feature/**"
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  frontend:
+    name: Frontend Typecheck, Tests, E2E, Axe & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install frontend dependencies from lockfile
+        run: npm ci
+
+      - name: Run TypeScript type check
+        run: npx tsc --noEmit
+
+      - name: Run full frontend test suite (Unit, Integration, E2E & Accessibility)
+        run: npm run test
+
+      - name: Run Week 4 E2E journeys and axe-core accessibility verification
+        run: npx vitest run src/test/Week4EndToEndAndA11y.test.tsx
+
+      - name: Run production Vite build
+        run: npm run build
+
+  backend:
+    name: Backend Regression Test Suite
+    runs-on: ubuntu-latest
+    env:
+      MOCK_MODE: "true"
+      ENV: "development"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run backend pytest suite
+        run: python -m pytest -q
