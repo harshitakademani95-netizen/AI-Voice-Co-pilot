@@ -114,3 +114,20 @@ See [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) for detailed step-by-step setup a
 1. External paid STT/LLM credentials are not bundled; live backend routes run with built-in deterministic adapters (`MOCK_MODE=true`) unless extended with external keys.
 2. Backend session history, SSE replay logs, and approval audit records are stored in process memory (`InMemorySessionRepository` / `ApprovalRepository`).
 3. Hardware microphone capture (`MediaRecorder`) and screen sharing (`getDisplayMedia`) depend on host browser device availability and explicit user consent.
+
+---
+
+## 10. Week 4 Verification & CI Results
+
+| Check | Measured Result |
+|---|---|
+| E2E Normal Flow (`Week4EndToEndAndA11y.test.tsx`) | Passed (`start session` -> `interim/final transcript` -> `reasoning` -> `approval` -> `executeTool` -> `6 of 6 stages completed (100%)`) |
+| E2E Rejected Approval (`Week4EndToEndAndA11y.test.tsx`) | Passed (`ApprovalDialog` reject blocks tool execution `executeTool` call count `0`, timeline displays rejection & `Failed` gate) |
+| E2E Timeout Recovery (`Week4EndToEndAndA11y.test.tsx`) | Passed (simulated backend timeout -> visible `Failed` / recovery status -> recovers to `6 of 6 (100%)` with zero duplicates & active session retained) |
+| Full Frontend Test Suite (`npm.cmd run test`) | `Test Files 17 passed (17)`, `Tests 126 passed (126)` (`Vitest 2.1.9`, `jsdom`) |
+| Full Backend Test Suite (`.venv\Scripts\python.exe -m pytest -q`) | `264 passed, 1 warning` locally (`216 passed` across committed backend regression suite in clean checkout) |
+| Automated Accessibility Audit (`axe-core`) | Passed (`0` critical or serious violations on `<App />` and open `<ApprovalDialog />`; pixel `color-contrast` disabled under `jsdom`) |
+| TypeScript & `any` Audit (`npx tsc --noEmit` & `src/api/*.ts`) | Passed (`0` errors; `0` `any` types found in `src/api/*.ts`) |
+| Production Build (`npm.cmd run build`) | Passed (`vite v5.4.21`, `tsc && vite build` exited `0`) |
+| Clean-Clone Setup Validation | Passed (temporary fresh clone of `feature/w6-frontend`, `.venv` + `requirements.txt`, `pytest -q` `216 passed`, `npm.cmd ci`, `npm.cmd run build` `5.70s`) |
+| GitHub Actions CI Workflow | `.github/workflows/ci.yml` configured for `push` & `pull_request` (Frontend typecheck/test/E2E+axe/build + Backend pytest) |
