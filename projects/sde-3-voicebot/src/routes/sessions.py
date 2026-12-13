@@ -525,6 +525,26 @@ async def _stream_session_events_helper(
             for e in initial_events
         )
 
+        # Track highest sequence replayed/acknowledged so terminal fallback never re-sends earlier events
+        # or skips live non-terminal events emitted right before session termination.
+        if initial_events:
+            last_sent_seq = max(e.sequence_number for e in initial_events)
+        elif reconnect_id and reconnect_id.strip() != "0":
+            target = reconnect_id.strip()
+            snapshot = session_repository.get(session_id).events
+            matched = next(
+                (ev for ev in snapshot if ev.event_id == target or str(ev.sequence_number) == target),
+                None,
+            )
+            if matched is not None:
+                last_sent_seq = matched.sequence_number
+            elif target.isdigit():
+                last_sent_seq = int(target)
+            else:
+                last_sent_seq = 0
+        else:
+            last_sent_seq = 0
+
         sent_event_ids: Set[str] = set()
         yielded_count = 0
 
@@ -533,6 +553,8 @@ async def _stream_session_events_helper(
             for evt in initial_events:
                 yield _format_sse(evt)
                 sent_event_ids.add(evt.event_id)
+                if evt.sequence_number > last_sent_seq:
+                    last_sent_seq = evt.sequence_number
                 yielded_count += 1
 
                 if effective_limit is not None and yielded_count >= effective_limit:
@@ -552,9 +574,10 @@ async def _stream_session_events_helper(
             idle_elapsed = 0.0
 
             while True:
-                if await request.is_disconnected():
-                    break
-
+                # Note: Do NOT poll request.is_disconnected() here because BaseHTTPMiddleware
+                # wrapped receive() can falsely report http.disconnect on GET StreamingResponses
+                # right after initial replay frames, prematurely cutting off live transitions.
+                # ASGI cancellation (CancelledError) and bounded effective_timeout handle cleanup.
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=poll_interval)
                     idle_elapsed = 0.0
@@ -562,6 +585,8 @@ async def _stream_session_events_helper(
                     if event.event_id in sent_event_ids:
                         continue
                     sent_event_ids.add(event.event_id)
+                    if event.sequence_number > last_sent_seq:
+                        last_sent_seq = event.sequence_number
 
                     yield _format_sse(event)
                     yielded_count += 1
@@ -583,6 +608,8 @@ async def _stream_session_events_helper(
                                 if pending_evt.event_id in sent_event_ids:
                                     continue
                                 sent_event_ids.add(pending_evt.event_id)
+                                if pending_evt.sequence_number > last_sent_seq:
+                                    last_sent_seq = pending_evt.sequence_number
                                 yield _format_sse(pending_evt)
                                 yielded_count += 1
                                 if effective_limit is not None and yielded_count >= effective_limit:
@@ -590,13 +617,9 @@ async def _stream_session_events_helper(
                             for trailing_evt in current_session.events:
                                 if effective_limit is not None and yielded_count >= effective_limit:
                                     break
-                                if trailing_evt.event_id not in sent_event_ids and trailing_evt.event_type in (
-                                    "session_stopped",
-                                    "session_expired",
-                                    "session_completed",
-                                    "session_failed",
-                                ):
+                                if trailing_evt.sequence_number > last_sent_seq and trailing_evt.event_id not in sent_event_ids:
                                     sent_event_ids.add(trailing_evt.event_id)
+                                    last_sent_seq = trailing_evt.sequence_number
                                     yield _format_sse(trailing_evt)
                                     yielded_count += 1
                             break
