@@ -292,3 +292,12 @@
   - Updated `.gitignore` for `data/idempotency/` and `data/sessions/` alongside existing `data/` runtime state exclusions.
 - **Files changed:**
   - `src/core/auth.py`, `src/routes/sessions.py`, `agentic_workflow/schemas.py`, `agentic_workflow/proposals.py`, `agentic_workflow/session_pipeline.py`, `agentic_workflow/executor.py`, `web/app.js`, `.gitignore`, `tests/test_week3_final_acceptance.py`, `tests/test_week3_final_review_fixes.py`, `DAILY_PROGRESS_REPORT.md`
+
+
+### Week 4 (Days 22–30) — Failure-Injection, Replay, Policy Matrix, Runbook & Final Release Hardening
+- **Completed work:**
+  - **Days 22–24**: Added `policy_violation` and `step_timed_out` audit events in `agentic_workflow/executor.py` and created `tests/test_week4_failure_injection.py` (15 tests).
+  - **Day 25**: Created `agentic_workflow/replay.py` (`load_replay_fixture`, `run_replay_fixture`, `record_workflow_replay`), 6 versioned fixtures in `tests/fixtures/replay/`, and `tests/test_week4_replay.py` (8 tests).
+  - **Days 26–27**: Documented `docs/week4_policy_matrix.md`, implemented `TOOL_POLICY_MATRIX`, `validate_tool_policy`, and `enforce_registry_policies` in `agentic_workflow/validator.py`, and created `tests/test_week4_policy_matrix.py` (6 tests, including Markdown table sync and isolated `CRITICAL` test).
+  - **Days 28–30 & Review Hardening**: Created `docs/WEEK4_WORKFLOW_RUNBOOK.md`, `docs/ADDING_A_SAFE_TOOL.md`, `docs/WEEK4_TEST_EVIDENCE.md`, `demo_week4.py`, and `.github/workflows/tests.yml`; removed pre-filled dashboard password (`server.py`) and runtime `pytest` credential fallbacks (`src/core/auth.py`, `server.py`, moved test defaults to `tests/conftest.py`); added `redact_sensitive_data()` to `record_workflow_replay()`; renamed W5 session exception to `InvalidSessionTransitionError` (`src/core/errors.py`, `src/repositories/session_repository.py`); updated `README.md` and `PULL_REQUEST.md`.
+- **Verified results (local):** `445 passed, 0 failed, 0 skipped` (`python -m pytest -q`), `30 passed` (Week 4 focused suite), `demo_week4.py` passed.

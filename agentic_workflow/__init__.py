@@ -80,12 +80,15 @@ from agentic_workflow.executor import (
     WorkflowExecutor,
 )
 from agentic_workflow.validator import (
+    TOOL_POLICY_MATRIX,
     PlanValidationError,
     PlanValidator,
     PermissionScopeError,
     ToolArgumentError,
     UnknownToolError,
+    enforce_registry_policies,
     validate_plan,
+    validate_tool_policy,
 )
 from agentic_workflow.approval_policy import (
     ApprovalAlreadyResolvedError,
@@ -96,6 +99,12 @@ from agentic_workflow.approval_policy import (
     ExecutionBlockedError,
 )
 from agentic_workflow.safe_executor import SafeExecutor
+from agentic_workflow.replay import (
+    SUPPORTED_REPLAY_SCENARIOS,
+    load_replay_fixture,
+    record_workflow_replay,
+    run_replay_fixture,
+)
 
 __all__ = [
     "WorkflowPlan",
@@ -123,9 +132,17 @@ __all__ = [
     "PlanValidationError",
     "PlanValidator",
     "PermissionScopeError",
+    "TOOL_POLICY_MATRIX",
     "ToolArgumentError",
     "UnknownToolError",
+    "enforce_registry_policies",
     "validate_plan",
+    "validate_tool_policy",
+    # Week 4 Replay
+    "SUPPORTED_REPLAY_SCENARIOS",
+    "load_replay_fixture",
+    "record_workflow_replay",
+    "run_replay_fixture",
     "AuditEvent",
     "ApprovalAlreadyResolvedError",
     "ApprovalError",

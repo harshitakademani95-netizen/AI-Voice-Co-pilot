@@ -1078,7 +1078,17 @@ class WorkflowExecutor:
         retries, and cancellation.
         """
         # Upfront structural integrity, tool allow-list, argument schema, and scope validation
-        self.validate_plan(plan, granted_scopes=granted_scopes)
+        try:
+            self.validate_plan(plan, granted_scopes=granted_scopes)
+        except InvalidPlanError as exc:
+            self._record_audit_event(
+                event_type="policy_violation",
+                workflow_id=plan.workflow_id,
+                run_id=plan.run_id,
+                status="rejected",
+                outcome=f"Plan validation/policy check blocked execution ({type(exc).__name__})",
+            )
+            raise
 
         state_machine = sm or WorkflowStateMachine(initial_state=plan.state)
 
@@ -1480,6 +1490,16 @@ class WorkflowExecutor:
                         reason=step.error,
                     )
                     plan.state = state_machine.current_state
+                    self._record_audit_event(
+                        event_type="step_timed_out",
+                        workflow_id=plan.workflow_id,
+                        run_id=plan.run_id,
+                        step_id=step.step_id,
+                        tool_name=step.tool_name,
+                        idempotency_key=idem_key,
+                        status="timed_out",
+                        outcome=f"Step '{step.step_id}' timed out",
+                    )
                     self._emit_progress(
                         plan,
                         event_type="workflow_failed",
@@ -1559,6 +1579,16 @@ class WorkflowExecutor:
                         reason=f"Step '{step.step_id}' timed out: {exc}"
                     )
                     plan.state = state_machine.current_state
+                    self._record_audit_event(
+                        event_type="step_timed_out",
+                        workflow_id=plan.workflow_id,
+                        run_id=plan.run_id,
+                        step_id=step.step_id,
+                        tool_name=step.tool_name,
+                        idempotency_key=idem_key,
+                        status="timed_out",
+                        outcome=f"Step '{step.step_id}' timed out",
+                    )
                     self._emit_progress(
                         plan,
                         event_type="step_failed",
@@ -1593,6 +1623,16 @@ class WorkflowExecutor:
                         reason=f"Step '{step.step_id}' failed with error: {exc}"
                     )
                     plan.state = state_machine.current_state
+                    self._record_audit_event(
+                        event_type="step_timed_out",
+                        workflow_id=plan.workflow_id,
+                        run_id=plan.run_id,
+                        step_id=step.step_id,
+                        tool_name=step.tool_name,
+                        idempotency_key=idem_key,
+                        status="timed_out",
+                        outcome=f"Step '{step.step_id}' timed out",
+                    )
                     self._emit_progress(
                         plan,
                         event_type="step_failed",

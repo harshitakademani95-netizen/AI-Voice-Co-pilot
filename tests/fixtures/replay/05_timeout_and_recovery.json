@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0",
+  "fixture_id": "replay-05-timeout-and-recovery",
+  "description": "Multi-step workflow that times out on s2 and recovers on resume without re-running s1.",
+  "scenario": "timeout_then_resume",
+  "granted_scopes": ["task:read"],
+  "workflow_id": "wf-replay-05",
+  "run_id": "run-replay-05",
+  "simulate_timeout_steps": ["s2"],
+  "steps": [
+    {
+      "step_id": "s1",
+      "name": "Initial Check",
+      "tool_name": "mock_task_checker",
+      "inputs": {"task_id": "task-audit-101"},
+      "dependencies": [],
+      "is_consequential": false
+    },
+    {
+      "step_id": "s2",
+      "name": "Timeout Recovery Check",
+      "tool_name": "mock_task_checker",
+      "inputs": {"task_id": "task-sync-202"},
+      "dependencies": ["s1"],
+      "is_consequential": false
+    }
+  ],
+  "deterministic_responses": {
+    "s1": {"status": "success", "task_id": "task-audit-101", "task_status": "completed", "simulated": true},
+    "s2": {"status": "success", "task_id": "task-sync-202", "task_status": "completed", "simulated": true}
+  },
+  "expected": {
+    "final_state": "succeeded",
+    "step_statuses": {"s1": "completed", "s2": "completed"},
+    "approval_status": null
+  }
+}

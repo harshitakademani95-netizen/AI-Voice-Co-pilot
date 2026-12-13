@@ -34,8 +34,8 @@ class SessionNotFoundError(AppError):
         )
 
 
-class InvalidStateTransitionError(AppError):
-    """Raised when an illegal session state transition is attempted."""
+class InvalidSessionTransitionError(AppError):
+    """Raised when an illegal W5 session state transition is attempted."""
 
     def __init__(self, current_state: str, target_state: str, reason: Optional[str] = None):
         msg = f"Cannot transition session from '{current_state}' to '{target_state}'."

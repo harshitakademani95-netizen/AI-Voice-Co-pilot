@@ -753,3 +753,38 @@ python scripts/demo_day7.py
 `powershell
 python -m pytest tests/test_health.py tests/test_middleware.py tests/test_errors.py tests/test_sessions.py -v
 `
+
+
+---
+
+# Part 5: W4 Agentic Workflow — Days 22–30 (Hardening, Replay, Policy Matrix & Release Readiness)
+
+## Overview (Days 22–30)
+- **Days 22–24 (Failure-Injection Testing)**: [tests/test_week4_failure_injection.py](tests/test_week4_failure_injection.py) verifies cycle rejection, malicious/out-of-scope/context-override argument rejection, duplicate sequential/concurrent submissions, mid-workflow timeouts + recovery, and rejected approval blocking with execution spies.
+- **Day 25 (Deterministic Replay)**: Production replay harness and recorder ([agentic_workflow/replay.py](agentic_workflow/replay.py)) + 6 versioned JSON fixtures under [tests/fixtures/replay/](tests/fixtures/replay/README.md) + [tests/test_week4_replay.py](tests/test_week4_replay.py).
+- **Days 26–27 (Tool-Risk Policy Matrix)**: Documented in [docs/week4_policy_matrix.md](docs/week4_policy_matrix.md), enforced via `TOOL_POLICY_MATRIX`, `validate_tool_policy`, and `enforce_registry_policies` in [agentic_workflow/validator.py](agentic_workflow/validator.py), and verified against the Markdown table in [tests/test_week4_policy_matrix.py](tests/test_week4_policy_matrix.py).
+- **Days 28–29 (Runbook & Safe Tool Guide)**:
+  - Operational Runbook: [docs/WEEK4_WORKFLOW_RUNBOOK.md](docs/WEEK4_WORKFLOW_RUNBOOK.md)
+  - Adding a Safe Tool Guide: [docs/ADDING_A_SAFE_TOOL.md](docs/ADDING_A_SAFE_TOOL.md)
+- **Day 30 (Final Demo, CI & Test Evidence)**:
+  - End-to-End Demo: `python demo_week4.py` ([demo_week4.py](demo_week4.py))
+  - GitHub Actions CI: [.github/workflows/tests.yml](.github/workflows/tests.yml)
+  - Formal Test Evidence: [docs/WEEK4_TEST_EVIDENCE.md](docs/WEEK4_TEST_EVIDENCE.md)
+
+## Running the Week 4 Demo & Tests
+```powershell
+python -m pytest tests/test_week4_failure_injection.py tests/test_week4_replay.py tests/test_week4_policy_matrix.py -v
+python -m pytest -q
+python demo_week4.py
+```
+
+## Verified Test Evidence
+- **Complete test suite (`python -m pytest -q`, local)**: `445 passed, 0 failed, 0 skipped` (`3 warnings`, `27.50s`).
+- **Week 4 focused tests (local)**: `30 passed, 0 failed` (`1.18s`).
+- **Week 4 demo (`python demo_week4.py`, local)**: Exited with code `0`.
+
+## Week 4 Known Limitations
+- **Browser UI Verification**: Live interactive browser testing could not be executed in this environment (`DevToolsActivePort` missing for Chrome DevTools MCP; Playwright not installed). UI auth and controls are verified via FastAPI `TestClient` and static/contract tests.
+- **Registered Mock Tools**: Only the two harmless mock tools (`mock_task_checker`, `mock_report_generator`) are registered in `ToolRegistry`. Consequently, `critical`-risk policy enforcement is verified using an isolated synthetic `ToolSpec` test rather than a production `critical` tool.
+- **Replay Fixture Recording**: `record_workflow_replay()` captures deterministic fixtures from controlled/mock executions (with `redact_sensitive_data()`) rather than automatically intercepting arbitrary live external side effects.
+- **Remote CI Execution**: `.github/workflows/tests.yml` has been created and its commands verified locally, but remote GitHub Actions execution is pending until committed and pushed.

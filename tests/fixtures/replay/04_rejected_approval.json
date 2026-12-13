@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "fixture_id": "replay-04-rejected-approval",
+  "description": "Consequential workflow whose approval is rejected, transitioning to cancelled.",
+  "scenario": "reject_and_execute",
+  "granted_scopes": ["report:write"],
+  "workflow_id": "wf-replay-04",
+  "run_id": "run-replay-04",
+  "steps": [
+    {
+      "step_id": "s1",
+      "name": "Rejected Report",
+      "tool_name": "mock_report_generator",
+      "inputs": {"title": "Rejected Replay Report"},
+      "dependencies": [],
+      "is_consequential": true
+    }
+  ],
+  "deterministic_responses": {},
+  "expected": {
+    "final_state": "cancelled",
+    "step_statuses": {"s1": "cancelled"},
+    "approval_status": "rejected"
+  }
+}

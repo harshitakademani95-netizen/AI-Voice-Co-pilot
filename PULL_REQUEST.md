@@ -242,3 +242,24 @@ Workstream: W1 - Audio and VAD | Student: Harshita G Kademani (SDE 3)
 - [x] **Work is on a feature branch (`feature/w1-audio-foundation`); no direct pushes to main**
 - [x] **PR description includes full test output; no secrets/recordings/personal data are committed**
 - [x] **Day 7 demo completed (CLI demonstration verified; optional web visualizer available)**
+
+
+---
+
+# Pull Request Update: W4 Agentic Workflow (Days 22–30 Final Hardening & Release Readiness)
+
+**Branch:** `feature/w4-agentic-workflow-2`
+**Status:** Ready for Final Review (Not Merged)
+
+## Summary of Week 4 (Days 22–30) Changes
+- **Failure-Injection & Audit Hardening (`agentic_workflow/executor.py`, `tests/test_week4_failure_injection.py`)**: Added `policy_violation` and `step_timed_out` audit event recording and 15 failure-injection tests covering cycles, malicious/context-override arguments, concurrent duplicates, timeouts + recovery, and rejected approvals.
+- **Deterministic Replay Architecture (`agentic_workflow/replay.py`, `tests/fixtures/replay/*.json`, `tests/test_week4_replay.py`)**: Extracted reusable `load_replay_fixture`, `run_replay_fixture`, and `record_workflow_replay` into `agentic_workflow/replay.py` with 6 versioned replay fixtures and 8 replay/recording tests.
+- **Tool-Risk Policy Matrix & Enforcement (`agentic_workflow/validator.py`, `docs/week4_policy_matrix.md`, `tests/test_week4_policy_matrix.py`)**: Added `TOOL_POLICY_MATRIX`, `validate_tool_policy`, `enforce_registry_policies`, strict Markdown policy-table verification, and isolated synthetic `CRITICAL`-risk gating tests.
+- **Credential Hardening (`src/core/auth.py`, `server.py`, `tests/conftest.py`) & Exception Rename (`src/core/errors.py`, `src/repositories/session_repository.py`)**: Removed pre-filled dashboard password and runtime `pytest` credential fallbacks so production fails closed when env vars are unset; renamed session exception to `InvalidSessionTransitionError` (keeping `agentic_workflow.state_machine.InvalidStateTransitionError` distinct).
+- **Documentation, CI & Demo (`.github/workflows/tests.yml`, `docs/WEEK4_WORKFLOW_RUNBOOK.md`, `docs/ADDING_A_SAFE_TOOL.md`, `docs/WEEK4_TEST_EVIDENCE.md`, `demo_week4.py`, `README.md`, `DAILY_PROGRESS_REPORT.md`)**.
+
+## Testing Evidence & Security Notes
+- `python -m pytest -q` (local): **445 passed, 0 failed, 0 skipped** (`27.50s`).
+- `python -m pytest tests/test_week4_failure_injection.py tests/test_week4_replay.py tests/test_week4_policy_matrix.py -v` (local): **30 passed, 0 failed** (`1.18s`).
+- `python demo_week4.py` (local): **PASSED** (all 4 scenarios, 0 prohibited tool calls).
+- **Known Limitations**: Live browser UI testing was unavailable in this environment; only 2 mock tools are registered in production; `record_workflow_replay()` records deterministic controlled runs; `.github/workflows/tests.yml` has been validated locally and is pending remote execution on GitHub.
