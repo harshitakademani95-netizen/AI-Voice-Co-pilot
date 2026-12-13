@@ -6,9 +6,10 @@ import './MockModeBanner.css';
 
 interface MockModeBannerProps {
   onSimulateErrorChange?: (code: ApiStandardError['error']['code'] | null) => void;
+  isLiveMode?: boolean;
 }
 
-export const MockModeBanner: React.FC<MockModeBannerProps> = ({ onSimulateErrorChange }) => {
+export const MockModeBanner: React.FC<MockModeBannerProps> = ({ onSimulateErrorChange, isLiveMode = false }) => {
   const [showSettings, setShowSettings] = useState(false);
   const [latency, setLatency] = useState(80);
   const [simulatedError, setSimulatedError] = useState<string>('none');
@@ -34,25 +35,51 @@ export const MockModeBanner: React.FC<MockModeBannerProps> = ({ onSimulateErrorC
       className="mock-banner"
       role="region"
       aria-label="Mock Mode Information Banner"
+      style={isLiveMode ? { backgroundColor: '#064e3b', borderColor: '#059669' } : undefined}
     >
       <div className="mock-banner-container">
         <div className="mock-banner-left">
-          <span className="mock-badge" aria-label="Mock Mode Active Badge">
-            <Zap size={14} aria-hidden="true" />
-            Mock Mode
-          </span>
-          <span className="mock-banner-text">
-            Operating with fixture data & simulated API contracts. <span className="mock-banner-highlight">No paid API keys required.</span>
-          </span>
+          {isLiveMode ? (
+            <>
+              <span
+                className="mock-badge"
+                style={{ backgroundColor: '#10b981', color: '#064e3b', fontWeight: 700 }}
+                aria-label="Live Backend Active Badge"
+              >
+                <Zap size={14} aria-hidden="true" />
+                Live Backend Active
+              </span>
+              <span className="mock-banner-text">
+                Connected to actual FastAPI backend at <span className="mock-banner-highlight">http://127.0.0.1:8000</span>. Real session & STT event stream operational.
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="mock-badge" aria-label="Mock Mode Active Badge">
+                <Zap size={14} aria-hidden="true" />
+                Mock Mode
+              </span>
+              <span className="mock-banner-text">
+                Operating with fixture data & simulated API contracts. <span className="mock-banner-highlight">No paid API keys required.</span>
+              </span>
+            </>
+          )}
         </div>
 
         <div className="mock-banner-right">
-          <div className="mock-chip" title="Mock gateway operational">
-            <span className="mock-chip-dot" aria-hidden="true"></span>
-            <span>Gateway: Ready</span>
-          </div>
+          {isLiveMode ? (
+            <div className="mock-chip" title="FastAPI backend operational">
+              <span className="mock-chip-dot" style={{ backgroundColor: '#10b981' }} aria-hidden="true"></span>
+              <span>FastAPI: 8000 Healthy</span>
+            </div>
+          ) : (
+            <div className="mock-chip" title="Mock gateway operational">
+              <span className="mock-chip-dot" aria-hidden="true"></span>
+              <span>Gateway: Ready</span>
+            </div>
+          )}
 
-          <div className="mock-chip" title="Simulated latency">
+          <div className="mock-chip" title="Sandbox safe environment">
             <ShieldCheck size={14} color="#34d399" aria-hidden="true" />
             <span>Sandbox Safe</span>
           </div>

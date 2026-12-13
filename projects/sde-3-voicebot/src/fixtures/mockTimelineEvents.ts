@@ -13,7 +13,7 @@ export const INITIAL_FIXTURE_EVENTS: TimelineEvent[] = [
     type: 'system_notification',
     actor: 'assistant',
     title: 'Session Initialized',
-    content: 'Co-Pilot session session-001 started in Mock Mode. Context engine monitoring active workspace.',
+    content: 'Co-Pilot session initialized. Workspace context engine ready.',
     metadata: {
       application: 'VS Code',
     },
@@ -36,7 +36,7 @@ export const INITIAL_FIXTURE_EVENTS: TimelineEvent[] = [
     type: 'system_context',
     actor: 'context_engine',
     title: 'Context Captured: VS Code',
-    content: 'Terminal error: ModuleNotFoundError: No module named \'fastapi\'. Active file: main.py:12. Window: VS Code - AI Voice Co-Pilot.',
+    content: 'Workspace context loaded: main.py in active editor. Ready for voice commands.',
     metadata: {
       application: 'VS Code',
       window_title: 'main.py - AI Voice Co-Pilot - Visual Studio Code',
