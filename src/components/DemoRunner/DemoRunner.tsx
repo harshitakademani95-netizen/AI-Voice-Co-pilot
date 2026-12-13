@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Presentation, Play, FastForward, RotateCcw, ShieldAlert, RefreshCw } from 'lucide-react';
+import { Presentation, Play, FastForward, RotateCcw } from 'lucide-react';
 import { TimelineEvent } from '../../api/types';
 import { INITIAL_FIXTURE_EVENTS } from '../../fixtures/mockTimelineEvents';
 import './DemoRunner.css';
@@ -9,11 +9,6 @@ interface DemoRunnerProps {
   onAddEvent: (event: TimelineEvent) => void;
   onClearEvents: () => void;
   onSimulateVoiceSpeaking: () => void;
-  onExecuteStep?: (stepIndex: number) => Promise<void> | void;
-  onResetDemo?: () => void;
-  onRunApprovalDemo?: () => Promise<void> | void;
-  onRunFailureRecoveryDemo?: () => Promise<void> | void;
-  totalSteps?: number;
 }
 
 export const DemoRunner: React.FC<DemoRunnerProps> = ({
@@ -21,42 +16,24 @@ export const DemoRunner: React.FC<DemoRunnerProps> = ({
   onAddEvent,
   onClearEvents,
   onSimulateVoiceSpeaking,
-  onExecuteStep,
-  onResetDemo,
-  onRunApprovalDemo,
-  onRunFailureRecoveryDemo,
-  totalSteps,
 }) => {
-  const stepCount = totalSteps ?? INITIAL_FIXTURE_EVENTS.length;
-  const [currentStep, setCurrentStep] = useState<number>(onExecuteStep ? 0 : stepCount);
+  const [currentStep, setCurrentStep] = useState<number>(INITIAL_FIXTURE_EVENTS.length);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
 
   const resetToStepZero = () => {
     setIsPlaying(false);
     setCurrentStep(0);
     onClearEvents();
-    onResetDemo?.();
   };
 
   const loadFullDemo = () => {
     setIsPlaying(false);
-    setCurrentStep(stepCount);
+    setCurrentStep(INITIAL_FIXTURE_EVENTS.length);
     onLoadEvents(INITIAL_FIXTURE_EVENTS);
   };
 
-  const advanceNextStep = async () => {
-    if (currentStep < stepCount) {
-      if (onExecuteStep) {
-        setIsPlaying(true);
-        try {
-          await onExecuteStep(currentStep);
-          setCurrentStep((prev) => prev + 1);
-        } finally {
-          setIsPlaying(false);
-        }
-        return;
-      }
-
+  const advanceNextStep = () => {
+    if (currentStep < INITIAL_FIXTURE_EVENTS.length) {
       const nextEvent = INITIAL_FIXTURE_EVENTS[currentStep];
       onAddEvent(nextEvent);
       setCurrentStep((prev) => prev + 1);
@@ -69,30 +46,23 @@ export const DemoRunner: React.FC<DemoRunnerProps> = ({
 
   const autoplayDemo = async () => {
     setIsPlaying(true);
-    try {
-      let step = currentStep >= stepCount ? 0 : currentStep;
-      if (step === 0) {
-        onClearEvents();
-        onResetDemo?.();
-      }
-
-      while (step < stepCount) {
-        if (onExecuteStep) {
-          await onExecuteStep(step);
-        } else {
-          const nextEvt = INITIAL_FIXTURE_EVENTS[step];
-          onAddEvent(nextEvt);
-          if (nextEvt.type === 'voice_output') {
-            onSimulateVoiceSpeaking();
-          }
-          await new Promise((r) => setTimeout(r, 900));
-        }
-        step++;
-        setCurrentStep(step);
-      }
-    } finally {
-      setIsPlaying(false);
+    let step = currentStep >= INITIAL_FIXTURE_EVENTS.length ? 0 : currentStep;
+    if (step === 0) {
+      onClearEvents();
     }
+
+    while (step < INITIAL_FIXTURE_EVENTS.length) {
+      const nextEvt = INITIAL_FIXTURE_EVENTS[step];
+      onAddEvent(nextEvt);
+      if (nextEvt.type === 'voice_output') {
+        onSimulateVoiceSpeaking();
+      }
+      step++;
+      setCurrentStep(step);
+      // Wait between steps
+      await new Promise((r) => setTimeout(r, 900));
+    }
+    setIsPlaying(false);
   };
 
   return (
@@ -105,18 +75,18 @@ export const DemoRunner: React.FC<DemoRunnerProps> = ({
           </h2>
         </div>
         <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-          Step {currentStep} of {stepCount}
+          Step {currentStep} of {INITIAL_FIXTURE_EVENTS.length}
         </span>
       </div>
 
       <p style={{ fontSize: '0.8125rem', color: 'var(--text-muted)' }}>
-        <strong style={{ color: '#a5b4fc' }}>Simulated Data (No Backend Keys Required):</strong> Run step-by-step mock voice capture, reasoning, approval/rejection gating, and failure recovery without a live backend.
+        Demonstrate the Week 1 vertical slice: voice capture, context correlation, LLM reasoning, agent plan, safety approval, and TTS response.
       </p>
 
-      <div className="demo-progress-bar" role="progressbar" aria-label="Demo steps progress" aria-valuenow={currentStep} aria-valuemin={0} aria-valuemax={stepCount}>
+      <div className="demo-progress-bar" role="progressbar" aria-valuenow={currentStep} aria-valuemin={0} aria-valuemax={INITIAL_FIXTURE_EVENTS.length}>
         <div
           className="demo-progress-fill"
-          style={{ width: `${(currentStep / stepCount) * 100}%` }}
+          style={{ width: `${(currentStep / INITIAL_FIXTURE_EVENTS.length) * 100}%` }}
         />
       </div>
 
@@ -124,8 +94,8 @@ export const DemoRunner: React.FC<DemoRunnerProps> = ({
         <button
           type="button"
           className="btn-demo btn-demo-primary"
-          onClick={() => void advanceNextStep()}
-          disabled={isPlaying || currentStep >= stepCount}
+          onClick={advanceNextStep}
+          disabled={isPlaying || currentStep >= INITIAL_FIXTURE_EVENTS.length}
           aria-label="Advance next demo step"
         >
           <FastForward size={14} aria-hidden="true" />
@@ -135,39 +105,13 @@ export const DemoRunner: React.FC<DemoRunnerProps> = ({
         <button
           type="button"
           className="btn-demo btn-demo-secondary"
-          onClick={() => void autoplayDemo()}
+          onClick={autoplayDemo}
           disabled={isPlaying}
           aria-label="Autoplay full demonstration"
         >
           <Play size={14} aria-hidden="true" />
           <span>{isPlaying ? 'Playing...' : 'Autoplay Demo'}</span>
         </button>
-
-        {onRunApprovalDemo && (
-          <button
-            type="button"
-            className="btn-demo btn-demo-secondary"
-            onClick={() => void onRunApprovalDemo()}
-            disabled={isPlaying}
-            aria-label="Run simulated approval and rejection demo scenario"
-          >
-            <ShieldAlert size={14} aria-hidden="true" />
-            <span>Demo: Approval Path</span>
-          </button>
-        )}
-
-        {onRunFailureRecoveryDemo && (
-          <button
-            type="button"
-            className="btn-demo btn-demo-secondary"
-            onClick={() => void onRunFailureRecoveryDemo()}
-            disabled={isPlaying}
-            aria-label="Run simulated timeout failure and recovery demo scenario"
-          >
-            <RefreshCw size={14} aria-hidden="true" />
-            <span>Demo: Timeout & Recovery</span>
-          </button>
-        )}
 
         <button
           type="button"

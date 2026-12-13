@@ -5,8 +5,6 @@ import pytest
 from starlette.testclient import TestClient
 
 from src.app import create_app
-from src.core.idempotency import idempotency_manager
-from src.repositories.approval_repository import approval_repository
 from src.repositories.session_repository import session_repository
 
 try:
@@ -28,14 +26,10 @@ except ImportError:
 
 @pytest.fixture(autouse=True)
 def clean_repository():
-    """Ensures a clean in-memory session repository and idempotency store before each test."""
+    """Ensures a clean in-memory session repository before each test."""
     session_repository.clear()
-    idempotency_manager.clear()
-    approval_repository.clear()
     yield
     session_repository.clear()
-    idempotency_manager.clear()
-    approval_repository.clear()
 
 
 @pytest.fixture
@@ -64,13 +58,10 @@ def sample_audio_chunks(sample_audio_bytes: bytes) -> List["AudioChunk"]:
     for i in range(5):
         chunks.append(
             AudioChunk(
-                chunk_id=f"chunk-{i:03d}",
-                data=sample_audio_bytes,
-                sequence_number=i,
+                sequence_id=i,
                 timestamp=i * 0.1,
-                duration_ms=100.0,
-                sample_rate=16000,
-                is_last=(i == 4),
+                data=sample_audio_bytes,
+                metadata={"chunk_id": f"chunk-{i:03d}", "duration_ms": 100.0, "is_last": (i == 4)},
             )
         )
     return chunks

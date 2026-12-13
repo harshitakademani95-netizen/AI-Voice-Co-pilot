@@ -13,10 +13,11 @@ This beginner-friendly guide walks you through starting **AI Voice Co-Pilot**, r
 
 ### Clean-Clone Setup Commands
 ```powershell
-# 1. Clone and enter the repository
+# 1. Clone and enter the SDE-3 Voice Bot project directory
 git clone https://github.com/harshitakademani95-netizen/AI-Voice-Co-pilot.git
 cd AI-Voice-Co-pilot
-git checkout feature/w6-frontend
+git checkout feature/w6-frontend-4
+cd projects/sde-3-voicebot
 
 # 2. Set up Python virtual environment & backend packages
 python -m venv .venv

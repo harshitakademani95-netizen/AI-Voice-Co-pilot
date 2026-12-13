@@ -9,21 +9,19 @@ interface AppShellProps {
   children: React.ReactNode;
   sidebarControls: React.ReactNode;
   onSimulateErrorChange?: (code: ApiStandardError['error']['code'] | null) => void;
-  isLiveMode?: boolean;
 }
 
 export const AppShell: React.FC<AppShellProps> = ({
   children,
   sidebarControls,
   onSimulateErrorChange,
-  isLiveMode = false,
 }) => {
   return (
     <div className="app-layout">
       <SkipLink />
 
-      {/* Dynamic Status / Mode Banner */}
-      <MockModeBanner onSimulateErrorChange={onSimulateErrorChange} isLiveMode={isLiveMode} />
+      {/* Prominent Mock-Mode Banner */}
+      <MockModeBanner onSimulateErrorChange={onSimulateErrorChange} />
 
       {/* Accessible Header Landmark */}
       <header className="app-header" role="banner">
@@ -55,7 +53,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               role="status"
             >
               <Radio size={14} color="var(--color-success)" aria-hidden="true" />
-              <span>{isLiveMode ? 'Live Backend Workspace' : 'Mock Workspace'}</span>
+              <span>Mock Workspace</span>
             </div>
           </div>
         </div>
@@ -85,9 +83,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             AI Voice Co-Pilot • Week 1 Vertical Slice • SDE 3 | Varsha B S | W6 Frontend & UX
           </div>
           <div>
-            {isLiveMode
-              ? 'Live Backend Active • Connected to FastAPI (http://127.0.0.1:8000) • Real Session & STT Event Stream'
-              : 'Mock Mode Active • Compliant with 04. API Specs & PRD V1.0 • No External Keys Required'}
+            Mock Mode Active • Compliant with 04. API Specs & PRD V1.0 • No External Keys Required
           </div>
         </div>
       </footer>

@@ -61,11 +61,13 @@ async def transcribe_voice(
         transcriber = DeterministicFakeTranscriber(script=[spoken_clean])
         transcriber.initialize(session_id=request.session_id)
         payload_bytes = decoded_bytes or b"\x00\x00"
-        chunk_size = max(1, len(payload_bytes) // word_count)
-        audio_slices = [
-            payload_bytes[i * chunk_size : (i + 1) * chunk_size] or b"\x00"
-            for i in range(word_count)
-        ]
+        chunk_size = max(2, (len(payload_bytes) // word_count) & ~1)
+        audio_slices = []
+        for i in range(word_count):
+            slice_bytes = payload_bytes[i * chunk_size : (i + 1) * chunk_size] or b"\x00\x00"
+            if len(slice_bytes) % 2 != 0:
+                slice_bytes += b"\x00"
+            audio_slices.append(slice_bytes)
         events = list(transcriber.transcribe_stream(audio_slices))
         final_evts = [e for e in events if e.segment and e.segment.is_final]
         text = final_evts[-1].segment.text if final_evts else spoken_clean
