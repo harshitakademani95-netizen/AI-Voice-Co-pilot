@@ -22,6 +22,7 @@ No external actions. Mock mode only.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import threading
 from typing import Any, Dict, List, Optional
 import uuid
 
@@ -80,11 +81,96 @@ class ApprovalManager:
 
     def __init__(self, default_ttl_seconds: int = DEFAULT_TTL_SECONDS):
         self.default_ttl_seconds = default_ttl_seconds
+        self._lock = threading.RLock()
+        self._per_approval_locks: Dict[str, threading.Lock] = {}
         self._requests: Dict[str, ApprovalRequest] = {}
         self._ttl_map: Dict[str, int] = {}          # approval_id -> TTL seconds
         self._created_at_map: Dict[str, datetime] = {}  # approval_id -> creation datetime
         self._consumed_ids: set[str] = set()
         self._audit_log: List[AuditEvent] = []
+
+    def _get_approval_lock(self, approval_id: str) -> threading.Lock:
+        with self._lock:
+            if approval_id not in self._per_approval_locks:
+                self._per_approval_locks[approval_id] = threading.Lock()
+            return self._per_approval_locks[approval_id]
+
+    def acquire_for_execution(
+        self,
+        approval_id: str,
+        expected_workflow_id: Optional[str] = None,
+        expected_step_id: Optional[str] = None,
+    ) -> ApprovalRequest:
+        """
+        Atomically validate and consume an approval BEFORE protected execution begins.
+        Uses a per-approval lock so concurrent requests on different approvals do not
+        block each other, while two threads racing on the same approval cannot both pass.
+        """
+        lock = self._get_approval_lock(approval_id)
+        with lock:
+            req = self._get_or_raise(approval_id)
+            self._raise_if_expired(req)
+
+            if expected_workflow_id is not None and req.workflow_id != expected_workflow_id:
+                raise ExecutionBlockedError(
+                    f"Approval '{approval_id}' is bound to workflow '{req.workflow_id}', not '{expected_workflow_id}'."
+                )
+            if expected_step_id is not None and req.step_id != expected_step_id:
+                raise ExecutionBlockedError(
+                    f"Approval '{approval_id}' is not bound to '{expected_step_id}'."
+                )
+
+            if req.status == ApprovalStatus.REJECTED:
+                self._audit(
+                    event_type="execution_blocked",
+                    approval_id=approval_id,
+                    workflow_id=req.workflow_id,
+                    step_id=req.step_id,
+                    actor=req.decided_by,
+                    comment="Execution blocked: approval rejected.",
+                    run_id=req.run_id,
+                    tool_name=req.tool_name,
+                )
+                raise ExecutionBlockedError(
+                    f"Approval '{approval_id}' was explicitly rejected by '{req.decided_by}'. "
+                    f"Execution is permanently blocked for step '{req.step_id}'."
+                )
+            if req.status == ApprovalStatus.PENDING:
+                raise ExecutionBlockedError(
+                    f"Approval '{approval_id}' is still pending. "
+                    f"Execution is blocked for step '{req.step_id}' until approval is granted."
+                )
+            if req.is_consumed or approval_id in self._consumed_ids:
+                req.is_consumed = True
+                self._audit(
+                    event_type="execution_blocked",
+                    approval_id=approval_id,
+                    workflow_id=req.workflow_id,
+                    step_id=req.step_id,
+                    actor=None,
+                    comment="Execution blocked: approval already consumed.",
+                    run_id=req.run_id,
+                    tool_name=req.tool_name,
+                )
+                raise ExecutionBlockedError(
+                    f"Approval '{approval_id}' has already been consumed. "
+                    f"A fresh approval is required for step '{req.step_id}'."
+                )
+
+            # Atomically consume BEFORE returning so no concurrent thread can also authorize
+            req.consume()
+            self._consumed_ids.add(approval_id)
+            self._audit(
+                event_type="consumed",
+                approval_id=approval_id,
+                workflow_id=req.workflow_id,
+                step_id=req.step_id,
+                actor=req.decided_by,
+                comment="Approval atomically reserved and consumed prior to execution.",
+                run_id=req.run_id,
+                tool_name=req.tool_name,
+            )
+            return req
 
     # ------------------------------------------------------------------
     # Public API
@@ -304,6 +390,20 @@ class ApprovalManager:
         if not preserve_consumed:
             self._consumed_ids.clear()
         self._audit_log.clear()
+
+    def restore_request(self, req: ApprovalRequest) -> None:
+        """Restore a persisted ApprovalRequest into memory without altering its state."""
+        self._requests[req.approval_id] = req
+        if req.is_consumed:
+            self._consumed_ids.add(req.approval_id)
+        try:
+            created = datetime.fromisoformat(req.created_at)
+            self._created_at_map[req.approval_id] = created
+            if req.expires_at:
+                exp = datetime.fromisoformat(req.expires_at)
+                self._ttl_map[req.approval_id] = max(0, int((exp - created).total_seconds()))
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Internal helpers

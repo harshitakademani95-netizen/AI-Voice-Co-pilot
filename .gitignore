@@ -97,4 +97,8 @@ Thumbs.db
 
 # Generated runtime workflow state
 data/workflow_state.json
+data/checkpoints/
+data/proposals/
+data/idempotency/
+data/sessions/
 data/*.tmp.*

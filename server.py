@@ -32,6 +32,11 @@ from agentic_workflow import (
     ApprovalStatus,
     InvalidStateTransitionError,
     PlanValidationError,
+    ProposalError,
+    ProposalModificationError,
+    ProposalNotFoundError,
+    ProposalService,
+    ProposalStore,
     RiskLevel,
     StepStatus,
     ToolRegistry,
@@ -42,8 +47,13 @@ from agentic_workflow import (
     WorkflowStep,
     reset_mock_tools_state,
 )
+from agentic_workflow.approval_policy import (
+    ApprovalAlreadyResolvedError,
+    ApprovalNotFoundError,
+    ExecutionBlockedError,
+)
 from agentic_workflow.executor import CancellationToken
-from agentic_workflow.persistence import DEFAULT_STATE_FILE, WorkflowStateStore
+from agentic_workflow.persistence import DEFAULT_PROPOSAL_DIR, DEFAULT_STATE_FILE, WorkflowStateStore
 
 SERVER_PORT = 8000
 BIND_HOST = "127.0.0.1"
@@ -86,6 +96,8 @@ state_lock = threading.RLock()
 registry = ToolRegistry()
 executor = WorkflowExecutor(registry)
 state_store = WorkflowStateStore(os.environ.get("W4_STATE_FILE") or DEFAULT_STATE_FILE)
+proposal_store = ProposalStore(os.environ.get("W4_PROPOSAL_DIR") or DEFAULT_PROPOSAL_DIR)
+proposal_service = ProposalService(executor=executor, proposal_store=proposal_store)
 
 current_plan: Optional[WorkflowPlan] = None
 current_sm: Optional[WorkflowStateMachine] = None
@@ -411,6 +423,21 @@ HTML_PAGE = f"""<!DOCTYPE html>
         </div>
       </div>
     </div>
+
+    <!-- Reasoning Proposals & Approval Management (Days 19-20) -->
+    <div class="card" id="proposals-panel" style="margin-top: 20px;">
+      <h2>
+        <span>Reasoning Proposals &amp; Approval Management</span>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button class="btn btn-outline" id="refresh-proposals-btn" onclick="fetchProposals()">Refresh Proposals</button>
+          <button class="btn btn-primary" id="create-proposal-btn" onclick="createSampleProposal()">Generate Sample Proposal</button>
+        </div>
+      </h2>
+      <div id="proposal-loading" style="display: none; font-size: 13px; color: var(--accent); margin-bottom: 10px;">Loading / processing proposal...</div>
+      <div id="proposal-error" style="display: none; background: #450a0a; border: 1px solid #ef4444; color: #fecaca; padding: 10px; border-radius: 6px; margin-bottom: 12px; font-size: 13px;"></div>
+      <div id="proposals-list" style="margin-bottom: 16px;"></div>
+      <div id="proposal-detail"></div>
+    </div>
   </div>
 
   <script>
@@ -649,8 +676,208 @@ HTML_PAGE = f"""<!DOCTYPE html>
       fetchState();
     }}
 
+    let selectedProposalId = null;
+
+    function setProposalLoading(isLoading) {{
+      const el = document.getElementById('proposal-loading');
+      if (el) el.style.display = isLoading ? 'block' : 'none';
+    }}
+
+    function showProposalError(msg) {{
+      const el = document.getElementById('proposal-error');
+      if (!el) return;
+      if (msg) {{
+        el.textContent = msg;
+        el.style.display = 'block';
+      }} else {{
+        el.style.display = 'none';
+      }}
+    }}
+
+    async function fetchProposals() {{
+      try {{
+        const res = await fetch('/api/v1/proposals');
+        if (!res.ok) return;
+        const data = await res.json();
+        renderProposals(data.proposals || []);
+      }} catch (err) {{
+        console.error('Failed to load proposals', err);
+      }}
+    }}
+
+    function renderProposals(proposals) {{
+      const listEl = document.getElementById('proposals-list');
+      const detailEl = document.getElementById('proposal-detail');
+      if (!listEl || !detailEl) return;
+
+      if (!proposals.length) {{
+        listEl.innerHTML = '<div style="font-size: 13px; color: var(--text-muted);">No reasoning proposals yet. Click "Generate Sample Proposal" to create one.</div>';
+        detailEl.innerHTML = '';
+        return;
+      }}
+
+      if (!selectedProposalId || !proposals.some(p => p.proposal_id === selectedProposalId)) {{
+        selectedProposalId = proposals[0].proposal_id;
+      }}
+
+      listEl.innerHTML = proposals.map(p => {{
+        const activeStyle = p.proposal_id === selectedProposalId ? 'border-color: var(--accent);' : '';
+        return `
+          <div class="step-item" style="cursor: pointer; ${{activeStyle}}" onclick="selectProposal('${{escapeHtml(p.proposal_id)}}')">
+            <div class="step-header">
+              <span class="step-name">${{escapeHtml(p.title || p.proposal_id)}}</span>
+              <span class="badge badge-${{escapeHtml(p.status)}}">${{escapeHtml(p.status.toUpperCase())}}</span>
+            </div>
+            <div class="step-meta">
+              Proposal: <code>${{escapeHtml(p.proposal_id)}}</code> &nbsp;|&nbsp;
+              Workflow: <code>${{escapeHtml(p.workflow_id)}}</code> &nbsp;|&nbsp;
+              Approval: <strong>${{escapeHtml(p.approval_status.toUpperCase())}}</strong> &nbsp;|&nbsp;
+              Steps: ${{p.steps.length}}
+            </div>
+          </div>
+        `;
+      }}).join('');
+
+      const sel = proposals.find(p => p.proposal_id === selectedProposalId);
+      if (sel) renderProposalDetail(sel);
+    }}
+
+    function renderProposalDetail(p) {{
+      const detailEl = document.getElementById('proposal-detail');
+      if (!detailEl) return;
+      const isPending = p.status === 'pending' && p.approval_status === 'pending';
+      const isApproved = p.status === 'approved' && p.approval_status === 'approved';
+      const stepsHtml = p.steps.map(s => `
+        <div style="padding: 8px; background: #1e293b; border-radius: 6px; margin-bottom: 6px; font-size: 12px;">
+          <strong>${{escapeHtml(s.step_id)}}</strong>: ${{escapeHtml(s.name)}} (<code>${{escapeHtml(s.tool_name)}}</code>)<br>
+          <span style="color: var(--text-muted);">
+            Deps: ${{escapeHtml((s.dependencies || []).join(', ') || 'none')}} &nbsp;|&nbsp;
+            Scopes: ${{escapeHtml((s.required_scopes || []).join(', ') || 'none')}} &nbsp;|&nbsp;
+            Expected: ${{escapeHtml(s.expected_output || '')}}
+          </span>
+        </div>
+      `).join('');
+
+      let execHtml = '';
+      if (p.execution_result) {{
+        execHtml = `<div class="step-output"><strong>Execution Result (${{escapeHtml(p.execution_result.final_state)}}):</strong> ${{escapeHtml(p.execution_result.summary || '')}}</div>`;
+      }}
+
+      detailEl.innerHTML = `
+        <div class="step-item" style="border-color: var(--border);">
+          <div class="step-header">
+            <span class="step-name">Selected Proposal: <code>${{escapeHtml(p.proposal_id)}}</code></span>
+            <span class="step-meta">Approval Status: <strong>${{escapeHtml(p.approval_status.toUpperCase())}}</strong></span>
+          </div>
+          <div class="step-meta" style="margin-bottom: 10px;">
+            Tools: <code>${{escapeHtml((p.required_tools || []).join(', '))}}</code> &nbsp;|&nbsp;
+            Scopes: <code>${{escapeHtml((p.required_scopes || []).join(', '))}}</code>
+          </div>
+          ${{stepsHtml}}
+          <div style="display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap;">
+            <button class="btn btn-success" id="prop-approve-btn" ${{isPending ? '' : 'disabled style="opacity:0.45;cursor:not-allowed;"'}} onclick="approveProposal('${{escapeHtml(p.proposal_id)}}')">Approve Proposal</button>
+            <button class="btn btn-danger" id="prop-reject-btn" ${{isPending ? '' : 'disabled style="opacity:0.45;cursor:not-allowed;"'}} onclick="rejectProposal('${{escapeHtml(p.proposal_id)}}')">Reject Proposal</button>
+            <button class="btn btn-primary" id="prop-execute-btn" ${{isApproved ? '' : 'disabled style="opacity:0.45;cursor:not-allowed;"'}} onclick="executeProposal('${{escapeHtml(p.proposal_id)}}')">Execute Approved Proposal</button>
+          </div>
+          ${{execHtml}}
+        </div>
+      `;
+    }}
+
+    function selectProposal(id) {{
+      selectedProposalId = id;
+      fetchProposals();
+    }}
+
+    async function createSampleProposal() {{
+      if (!authBearerToken) {{ showProposalError('Sign in first using Local Auth to create a proposal.'); return; }}
+      showProposalError('');
+      setProposalLoading(true);
+      try {{
+        const res = await apiPost('/api/v1/proposals', {{
+          workflow_id: 'wf-proposal-' + Date.now(),
+          title: 'Audit Task & Summary Report Proposal',
+          description: 'Proposed two-step workflow: inspect task then generate report.',
+          steps: [
+            {{
+              step_id: 'step-1',
+              name: 'Inspect Codebase Audit Task',
+              tool_name: 'mock_task_checker',
+              inputs: {{ task_id: 'task-audit-101' }},
+              expected_output: 'Task status summary'
+            }},
+            {{
+              step_id: 'step-2',
+              name: 'Generate Executive Report',
+              tool_name: 'mock_report_generator',
+              inputs: {{ title: 'Proposed Executive Report' }},
+              dependencies: ['step-1'],
+              is_consequential: true,
+              expected_output: 'Simulated report ID'
+            }}
+          ]
+        }});
+        const data = await res.json();
+        if (!res.ok) {{
+          showProposalError(data.error || 'Failed to create proposal');
+        }} else {{
+          selectedProposalId = data.proposal_id;
+        }}
+        await fetchProposals();
+      }} finally {{
+        setProposalLoading(false);
+      }}
+    }}
+
+    async function approveProposal(proposalId) {{
+      if (!authBearerToken) {{ showProposalError('Sign in first using Local Auth to approve.'); return; }}
+      if (!confirm('Confirm approval of proposal ' + proposalId + '?')) return;
+      showProposalError('');
+      setProposalLoading(true);
+      try {{
+        const res = await apiPost(`/api/v1/proposals/${{encodeURIComponent(proposalId)}}/approve`, {{ comment: 'Approved via UI' }});
+        const data = await res.json();
+        if (!res.ok) showProposalError(data.error || 'Approve failed');
+        await fetchProposals();
+      }} finally {{
+        setProposalLoading(false);
+      }}
+    }}
+
+    async function rejectProposal(proposalId) {{
+      if (!authBearerToken) {{ showProposalError('Sign in first using Local Auth to reject.'); return; }}
+      if (!confirm('Confirm rejection of proposal ' + proposalId + '?')) return;
+      showProposalError('');
+      setProposalLoading(true);
+      try {{
+        const res = await apiPost(`/api/v1/proposals/${{encodeURIComponent(proposalId)}}/reject`, {{ comment: 'Rejected via UI' }});
+        const data = await res.json();
+        if (!res.ok) showProposalError(data.error || 'Reject failed');
+        await fetchProposals();
+      }} finally {{
+        setProposalLoading(false);
+      }}
+    }}
+
+    async function executeProposal(proposalId) {{
+      if (!authBearerToken) {{ showProposalError('Sign in first using Local Auth to execute.'); return; }}
+      showProposalError('');
+      setProposalLoading(true);
+      try {{
+        const res = await apiPost(`/api/v1/proposals/${{encodeURIComponent(proposalId)}}/execute`, {{}});
+        const data = await res.json();
+        if (!res.ok) showProposalError(data.error || 'Execution blocked');
+        await fetchProposals();
+        await fetchState();
+      }} finally {{
+        setProposalLoading(false);
+      }}
+    }}
+
     fetchState();
+    fetchProposals();
     setInterval(fetchState, 1500);
+    setInterval(fetchProposals, 3000);
   </script>
 </body>
 </html>
@@ -742,6 +969,32 @@ class WorkflowHTTPHandler(BaseHTTPRequestHandler):
                 }
             self._send_json(200, snapshot)
             return
+
+        if self.path == "/api/v1/proposals":
+            with state_lock:
+                items = [p.model_dump() for p in proposal_service.list_proposals()]
+            self._send_json(200, {"proposals": items})
+            return
+
+        if self.path.startswith("/api/v1/proposals/"):
+            rest = self.path[len("/api/v1/proposals/"):].strip("/")
+            parts = rest.split("/")
+            if len(parts) == 1 and parts[0]:
+                try:
+                    with state_lock:
+                        prop = proposal_service.get_proposal(parts[0])
+                    self._send_json(200, prop.model_dump())
+                except ProposalNotFoundError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                return
+            if len(parts) == 2 and parts[0] and parts[1] == "approval":
+                try:
+                    with state_lock:
+                        status_info = proposal_service.get_approval_status(parts[0])
+                    self._send_json(200, status_info)
+                except ProposalNotFoundError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                return
 
         self._send_json(404, {"error": "Not Found"})
 
@@ -1059,6 +1312,107 @@ class WorkflowHTTPHandler(BaseHTTPRequestHandler):
                     is_executing = False
                     current_cancel_token = None
             return
+
+        if self.path == "/api/v1/proposals":
+            auth_identity = authenticate_request(self.headers)
+            if not auth_identity:
+                self._send_json(401, {"error": "Unauthorized: Missing or invalid authentication token"})
+                return
+            workflow_id = data.get("workflow_id")
+            steps = data.get("steps")
+            if not isinstance(workflow_id, str) or not workflow_id.strip() or not isinstance(steps, list) or not steps:
+                self._send_json(422, {"error": "Unprocessable Entity: workflow_id and non-empty steps list are required."})
+                return
+            granted_scopes = data.get("granted_scopes")
+            if granted_scopes is None:
+                granted_scopes = DEFAULT_GRANTED_SCOPES
+            ttl_seconds = data.get("ttl_seconds")
+            try:
+                with state_lock:
+                    prop = proposal_service.create_proposal(
+                        workflow_id=workflow_id,
+                        steps=steps,
+                        title=str(data.get("title") or ""),
+                        description=str(data.get("description") or ""),
+                        granted_scopes=granted_scopes,
+                        ttl_seconds=int(ttl_seconds) if ttl_seconds is not None else None,
+                    )
+                    log_event(f"Proposal '{prop.proposal_id}' created (Approval: {prop.approval_id}).")
+                self._send_json(201, prop.model_dump())
+            except (PlanValidationError, ProposalError, ValueError) as exc:
+                self._send_json(422, {"error": str(exc)})
+            return
+
+        if self.path.startswith("/api/v1/proposals/"):
+            auth_identity = authenticate_request(self.headers)
+            if not auth_identity:
+                self._send_json(401, {"error": "Unauthorized: Missing or invalid authentication token"})
+                return
+
+            rest = self.path[len("/api/v1/proposals/"):].strip("/")
+            parts = rest.split("/")
+            if len(parts) != 2 or not parts[0]:
+                self._send_json(404, {"error": "Not Found"})
+                return
+
+            proposal_id, action = parts[0], parts[1]
+            if action == "approve":
+                try:
+                    with state_lock:
+                        prop = proposal_service.approve_proposal(
+                            proposal_id,
+                            by=auth_identity,
+                            comment=data.get("comment"),
+                        )
+                        log_event(f"Proposal '{proposal_id}' APPROVED by {auth_identity}.")
+                    self._send_json(200, prop.model_dump())
+                except ProposalNotFoundError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except (ApprovalExpiredError, ApprovalAlreadyResolvedError, ApprovalNotFoundError) as exc:
+                    self._send_json(409, {"error": f"Conflict: {exc}"})
+                except ProposalError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if action == "reject":
+                try:
+                    with state_lock:
+                        prop = proposal_service.reject_proposal(
+                            proposal_id,
+                            by=auth_identity,
+                            comment=data.get("comment"),
+                        )
+                        log_event(f"Proposal '{proposal_id}' REJECTED by {auth_identity}.")
+                    self._send_json(200, prop.model_dump())
+                except ProposalNotFoundError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except (ApprovalExpiredError, ApprovalAlreadyResolvedError, ApprovalNotFoundError) as exc:
+                    self._send_json(409, {"error": f"Conflict: {exc}"})
+                except ProposalError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if action == "execute":
+                granted_scopes = data.get("granted_scopes")
+                if granted_scopes is None:
+                    granted_scopes = DEFAULT_GRANTED_SCOPES
+                try:
+                    with state_lock:
+                        result = proposal_service.execute_proposal(
+                            proposal_id,
+                            granted_scopes=granted_scopes,
+                        )
+                        log_event(f"Proposal '{proposal_id}' executed -> {result.final_state.value.upper()}.")
+                    self._send_json(200, {"proposal_id": proposal_id, "result": result.to_dict()})
+                except ProposalNotFoundError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except (ProposalModificationError, ApprovalExpiredError, ExecutionBlockedError) as exc:
+                    self._send_json(409, {"error": f"Execution blocked: {exc}"})
+                except PlanValidationError as exc:
+                    self._send_json(422, {"error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"error": f"Execution error: {exc}"})
+                return
 
         self._send_json(404, {"error": "Not Found"})
 

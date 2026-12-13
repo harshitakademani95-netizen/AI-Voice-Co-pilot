@@ -215,3 +215,80 @@
   - Created `docs/WEEK2_PULL_REQUEST.md` and updated `DAILY_PROGRESS_REPORT.md`.
 - **Files changed:**
   - `demo_week2.py`, `tests/test_week2_completion.py`, `docs/WEEK2_PULL_REQUEST.md`, `DAILY_PROGRESS_REPORT.md`
+
+---
+
+## Week 3 – W4 Agentic Workflow: Checkpoint & Resume, Idempotency, Step-Level Audit & Progress Events (Days 15–18)
+
+### Day 15: Atomic Workflow Checkpointing & Persistence
+- **Completed work:**
+  - Extended `agentic_workflow/schemas.py` with `WorkflowCheckpoint`, `IdempotencyRecord`, `IdempotencyStatus`, `CheckpointError`, `RecoveryError`, and `DuplicateExecutionError`.
+  - Implemented `CheckpointStore` in `agentic_workflow/persistence.py` using atomic writes (`tmp_path` + `fsync` + `os.replace`) and schema/version validation (`version == 1`).
+  - Excluded `data/checkpoints/` in `.gitignore`.
+- **Files changed:**
+  - `agentic_workflow/schemas.py`, `agentic_workflow/persistence.py`, `.gitignore`
+
+### Day 16: Failed-Step Recovery & Deterministic Idempotency Keys
+- **Completed work:**
+  - Implemented `derive_idempotency_key(workflow_id, step_id)` (SHA-256) and thread-safe `IdempotencyStore` tracking `IN_PROGRESS`, `COMPLETED`, and `FAILED` states.
+  - Implemented `WorkflowExecutor.resume(...)` to restore the latest valid checkpoint, revalidate plan dependencies and `granted_scopes`, recover `FAILED`/`SKIPPED`/`CANCELLED` steps without re-executing `COMPLETED` steps, and handle missing/corrupted/incompatible checkpoints with `CheckpointError`.
+  - **Idempotency guarantees & limitations:** Prevents duplicate execution of completed or concurrently in-flight steps within the local `IdempotencyStore` and persisted `WorkflowCheckpoint`; does not claim distributed exactly-once guarantees across external systems.
+- **Files changed:**
+  - `agentic_workflow/persistence.py`, `agentic_workflow/executor.py`, `agentic_workflow/__init__.py`
+
+### Day 17: Step-Level Audit Trail
+- **Completed work:**
+  - Compatibly extended canonical `AuditEvent` in `agentic_workflow/schemas.py` with `event_id`, `attempt`, `idempotency_key`, `status`, and `correlation_id`.
+  - Recorded all 14 step/workflow lifecycle events (`workflow_started`, `step_scheduled`, `step_started`, `step_completed`, `step_failed`, `step_timeout`, `cancelled`, `step_skipped`, `checkpoint_saved`, `resume_requested`, `resume_succeeded`, `resume_failed`, `idempotency_key_reused`, `duplicate_execution_prevented`) without raw inputs or secrets.
+- **Files changed:**
+  - `agentic_workflow/schemas.py`, `agentic_workflow/executor.py`
+
+### Day 18: Progress Events, Tests & Week 3 Demo
+- **Completed work:**
+  - Implemented `ProgressEvent` (`schemas.py`) and `ProgressEmitter` (`agentic_workflow/progress.py`) with isolated listener error handling and duplicate-completion suppression on resume.
+  - Added `tests/test_week3_days15_18.py` and `demo_week3.py` demonstrating checkpointing, failed-step recovery, idempotency reuse, audit trail, and progress events.
+- **Files changed:**
+  - `agentic_workflow/progress.py`, `tests/test_week3_days15_18.py`, `demo_week3.py`, `DAILY_PROGRESS_REPORT.md`
+
+### Day 19: Reasoning Proposals & Persistence
+- **Completed work:**
+  - Added `ProposedStep`, `ReasoningProposal`, `ProposalStatus`, `ProposalError`, and `ProposalModificationError` to `agentic_workflow/schemas.py`.
+  - Added atomic `ProposalStore` (`data/proposals/`, excluded via `.gitignore`) in `agentic_workflow/persistence.py`.
+  - Implemented `ProposalService.create_proposal(...)` in `agentic_workflow/proposals.py` validating steps, dependencies, cycles, tools, arguments, and scopes via `PlanValidator` without executing any tools, computing a deterministic `plan_hash`, and binding each proposal to `ApprovalManager`.
+- **Files changed:**
+  - `agentic_workflow/schemas.py`, `agentic_workflow/persistence.py`, `agentic_workflow/proposals.py`, `agentic_workflow/__init__.py`, `.gitignore`
+
+### Day 20: Backend Approval State, API Endpoints & UI Integration
+- **Completed work:**
+  - Integrated proposal approval/rejection/expiry/tamper-detection (`plan_hash` verification, single-use consumption, cross-proposal binding check) in `ProposalService`.
+  - Added `/api/v1/proposals`, `/api/v1/proposals/<id>`, `/api/v1/proposals/<id>/approval`, `/api/v1/proposals/<id>/approve`, `/api/v1/proposals/<id>/reject`, and `/api/v1/proposals/<id>/execute` endpoints to `server.py` with local auth, CSRF, and Host header enforcement.
+  - Extended `HTML_PAGE` in `server.py` with a compact **Reasoning Proposals & Approval Management** panel supporting proposal generation, step/scope inspection, confirmation-gated approve/reject, backend-enforced execute, loading states, and error display.
+- **Files changed:**
+  - `agentic_workflow/proposals.py`, `server.py`
+
+### Day 21: Integration, Security, Regression Testing & Demo
+- **Completed work:**
+  - Added `tests/test_week3_days19_21.py` covering proposal validation, non-execution, approval lifecycle, tamper detection, expiry, API status codes, and UI integration.
+  - Extended `demo_week3.py` with `demo_days_19_21()` demonstrating approved, rejected, and deterministically expired proposals.
+- **Files changed:**
+  - `tests/test_week3_days19_21.py`, `demo_week3.py`, `DAILY_PROGRESS_REPORT.md`
+
+### Final Integration & Acceptance Completion (Week 3)
+- **Completed work:**
+  - Implemented `ReasoningProposalAdapter` (`agentic_workflow/proposals.py`) and `WorkflowProposal` compatibility alias (`agentic_workflow/schemas.py`) bridging `ReasoningResult` to `ProposalService.create_proposal`.
+  - Implemented `SessionWorkflowPipeline` (`agentic_workflow/session_pipeline.py`), session workflow routes in `src/routes/sessions.py`, and backend-confirmed proposal/approval/execution controls in `web/index.html` and `web/app.js`.
+  - Enforced rejection/expiry checkpoint & progress consistency in `ProposalService`, lease-based stale `IN_PROGRESS` crash recovery in `IdempotencyStore`/`WorkflowExecutor`, atomic per-approval `acquire_for_execution` in `ApprovalManager`, authentication on `POST /api/v1/proposals` in `server.py`, and `audit_events` persistence in `WorkflowCheckpoint`.
+  - Consolidated duplicate `AudioChunk` definitions onto `src/schemas/audio.py` (re-exported by `src/voice_stt/schemas.py`).
+  - Added `tests/test_week3_final_acceptance.py` and extended `demo_week3.py`.
+- **Files changed:**
+  - `agentic_workflow/session_pipeline.py`, `agentic_workflow/proposals.py`, `agentic_workflow/approval_policy.py`, `agentic_workflow/persistence.py`, `agentic_workflow/executor.py`, `agentic_workflow/schemas.py`, `agentic_workflow/__init__.py`, `src/routes/sessions.py`, `src/schemas/audio.py`, `src/voice_stt/schemas.py`, `server.py`, `web/index.html`, `web/app.js`, `demo_week3.py`, `tests/test_week3_days19_21.py`, `tests/test_week3_final_acceptance.py`, `DAILY_PROGRESS_REPORT.md`
+
+### Week 3 Final Completion — Review Findings Resolved
+- **Completed work:**
+  - Added FastAPI authentication and role-based permission dependencies (`src/core/auth.py`) enforcing `401 Unauthorized` and `403 Forbidden` on session proposal `approve`, `reject`, `execute`, and `multi-step` routes, deriving the actor identity from the verified auth context rather than request body fields.
+  - Added persisted `session_id` ownership binding on `ReasoningProposal` (`agentic_workflow/schemas.py`), `ProposalService.verify_session_ownership` (`agentic_workflow/proposals.py`), and `SessionWorkflowPipeline` (`agentic_workflow/session_pipeline.py`) so cross-session access returns `403` and ownership persists across restarts.
+  - Fixed legacy `WorkflowExecutor` rejection/expiry consistency (`_finalize_blocked_workflow` and `reject_request` checkpoint sync in `agentic_workflow/executor.py`) to save terminal `CANCELLED` checkpoints, emit `workflow_cancelled` progress events without duplicates, and block `resume()`.
+  - Added multi-step session workflow support (`create_session_workflow_proposal`, `POST /sessions/{session_id}/proposals/multi-step`) and regression tests (`tests/test_week3_final_review_fixes.py`) covering auth/ownership, legacy rejection, and multi-step dependency/checkpoint/resume/recovery/idempotency.
+  - Updated `.gitignore` for `data/idempotency/` and `data/sessions/` alongside existing `data/` runtime state exclusions.
+- **Files changed:**
+  - `src/core/auth.py`, `src/routes/sessions.py`, `agentic_workflow/schemas.py`, `agentic_workflow/proposals.py`, `agentic_workflow/session_pipeline.py`, `agentic_workflow/executor.py`, `web/app.js`, `.gitignore`, `tests/test_week3_final_acceptance.py`, `tests/test_week3_final_review_fixes.py`, `DAILY_PROGRESS_REPORT.md`

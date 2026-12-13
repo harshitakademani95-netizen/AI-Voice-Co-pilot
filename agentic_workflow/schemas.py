@@ -18,6 +18,8 @@ Strict validation is enforced on all schemas:
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
@@ -102,6 +104,40 @@ class ExecutionTimeoutError(Exception):
 class WorkflowCancelledError(Exception):
     """Raised when a workflow or step is cancelled."""
     pass
+
+
+class CheckpointError(Exception):
+    """Raised when a workflow checkpoint is missing, corrupted, or incompatible."""
+    pass
+
+
+class RecoveryError(Exception):
+    """Raised when workflow recovery from a checkpoint fails."""
+    pass
+
+
+class DuplicateExecutionError(Exception):
+    """Raised when a concurrent duplicate step execution is blocked."""
+    pass
+
+
+class ProposalError(Exception):
+    """Raised when a reasoning proposal fails validation, lookup, or authorization."""
+    pass
+
+
+class ProposalModificationError(ProposalError):
+    """Raised when a reasoning proposal was modified after approval."""
+    pass
+
+
+class ProposalStatus(str, Enum):
+    """Lifecycle status of a reasoning proposal."""
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+    EXECUTED = "executed"
 
 
 class ToolSpec(BaseModel):
@@ -416,11 +452,15 @@ class WorkflowPlan(BaseModel):
 
 class AuditEvent(BaseModel):
     """
-    Immutable audit record capturing execution and lifecycle state transitions.
+    Immutable audit record capturing execution, policy, and step-level lifecycle events.
     Contains no raw inputs, secrets, outputs, or tracebacks.
     """
     model_config = ConfigDict(extra="forbid")
 
+    event_id: str = Field(
+        default_factory=lambda: f"evt-{uuid.uuid4().hex[:12]}",
+        description="Unique audit event identifier"
+    )
     event_type: str = Field(..., description="Audit event identifier")
     timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     workflow_id: str = Field(..., description="Associated workflow plan ID")
@@ -429,7 +469,159 @@ class AuditEvent(BaseModel):
     tool_name: Optional[str] = Field(default=None, description="Tool invoked or checked")
     approval_id: Optional[str] = Field(default=None, description="Associated approval ID")
     actor: Optional[str] = Field(default=None, description="User, reviewer, or component triggering the event")
+    attempt: Optional[int] = Field(default=None, description="Execution attempt number")
+    idempotency_key: Optional[str] = Field(default=None, description="Deterministic step idempotency key")
+    status: Optional[str] = Field(default=None, description="Step or workflow status at event time")
+    correlation_id: Optional[str] = Field(default=None, description="Correlation ID (e.g. run_id or trace ID)")
     outcome: Optional[str] = Field(default=None, description="Safe summary outcome of the operation")
+
+
+class IdempotencyStatus(str, Enum):
+    """Execution state tracked per idempotency key."""
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class IdempotencyRecord(BaseModel):
+    """Persistent execution state for a deterministic step idempotency key."""
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str = Field(..., min_length=1)
+    workflow_id: str = Field(..., min_length=1)
+    run_id: Optional[str] = Field(default=None)
+    step_id: str = Field(..., min_length=1)
+    status: IdempotencyStatus = Field(...)
+    attempt: int = Field(default=1, ge=1)
+    owner_id: Optional[str] = Field(default=None)
+    lease_expires_at: Optional[str] = Field(default=None)
+    output: Optional[Any] = Field(default=None)
+    error: Optional[str] = Field(default=None)
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+class WorkflowCheckpoint(BaseModel):
+    """Atomic, versioned checkpoint snapshot for workflow pause/failure recovery."""
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(default=1)
+    checkpoint_id: str = Field(default_factory=lambda: f"ckpt-{uuid.uuid4().hex[:10]}")
+    workflow_id: str = Field(..., min_length=1)
+    run_id: Optional[str] = Field(default=None)
+    state: WorkflowState = Field(...)
+    plan: WorkflowPlan = Field(...)
+    completed_step_ids: List[str] = Field(default_factory=list)
+    failed_step_id: Optional[str] = Field(default=None)
+    pending_step_ids: List[str] = Field(default_factory=list)
+    step_outputs: Dict[str, Any] = Field(default_factory=dict)
+    dependency_state: Dict[str, str] = Field(default_factory=dict)
+    idempotency_keys: Dict[str, str] = Field(default_factory=dict)
+    idempotency_records: Dict[str, IdempotencyRecord] = Field(default_factory=dict)
+    audit_events: List[Dict[str, Any]] = Field(default_factory=list)
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+class ProgressEvent(BaseModel):
+    """Structured workflow and step-level progress notification."""
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(default_factory=lambda: f"prog-{uuid.uuid4().hex[:10]}")
+    workflow_id: str = Field(..., min_length=1)
+    run_id: Optional[str] = Field(default=None)
+    step_id: Optional[str] = Field(default=None)
+    event_type: str = Field(..., min_length=1)
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    status: str = Field(..., min_length=1)
+    completed_steps: int = Field(default=0, ge=0)
+    total_steps: int = Field(default=0, ge=0)
+    progress_percent: float = Field(default=0.0, ge=0.0, le=100.0)
+    message: str = Field(default="")
+
+
+class ProposedStep(BaseModel):
+    """Structured proposed step within a ReasoningProposal (non-executing)."""
+    model_config = ConfigDict(extra="forbid")
+
+    step_id: str = Field(..., min_length=1)
+    name: str = Field(..., min_length=1)
+    description: str = Field(default="")
+    tool_name: str = Field(..., min_length=1)
+    inputs: Dict[str, Any] = Field(default_factory=dict)
+    dependencies: List[str] = Field(default_factory=list)
+    required_scopes: List[str] = Field(default_factory=list)
+    expected_output: str = Field(default="")
+    is_consequential: bool = Field(default=False)
+    risk_level: RiskLevel = Field(default=RiskLevel.INFORMATIONAL)
+
+
+class ReasoningProposal(BaseModel):
+    """
+    Day 19: Structured reasoning proposal representing a validated, non-executing
+    workflow plan awaiting human approval before execution.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_id: str = Field(default_factory=lambda: f"prop-{uuid.uuid4().hex[:10]}")
+    workflow_id: str = Field(..., min_length=1)
+    session_id: Optional[str] = Field(default=None)
+    title: str = Field(default="")
+    description: str = Field(default="")
+    steps: List[ProposedStep] = Field(..., min_length=1)
+    dependencies: Dict[str, List[str]] = Field(default_factory=dict)
+    required_tools: List[str] = Field(default_factory=list)
+    required_scopes: List[str] = Field(default_factory=list)
+    expected_outputs: Dict[str, str] = Field(default_factory=dict)
+    risk_summary: Dict[str, Any] = Field(default_factory=dict)
+    validation_passed: bool = Field(default=False)
+    plan_hash: str = Field(default="")
+    approval_id: Optional[str] = Field(default=None)
+    approval_status: ApprovalStatus = Field(default=ApprovalStatus.PENDING)
+    status: ProposalStatus = Field(default=ProposalStatus.PENDING)
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    reasoning_trace: Optional[Dict[str, Any]] = Field(default=None)
+    execution_result: Optional[Dict[str, Any]] = Field(default=None)
+
+    def compute_plan_hash(self) -> str:
+        """Compute deterministic SHA-256 hash of workflow_id and proposed steps."""
+        payload = {
+            "workflow_id": self.workflow_id,
+            "steps": [
+                {
+                    "step_id": s.step_id,
+                    "tool_name": s.tool_name,
+                    "inputs": s.inputs,
+                    "dependencies": s.dependencies,
+                    "is_consequential": s.is_consequential,
+                }
+                for s in self.steps
+            ],
+        }
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def to_workflow_plan(self) -> WorkflowPlan:
+        """Convert this proposal into an executable WorkflowPlan."""
+        return WorkflowPlan(
+            workflow_id=self.workflow_id,
+            description=self.description or self.title,
+            steps=[
+                WorkflowStep(
+                    step_id=s.step_id,
+                    name=s.name,
+                    tool_name=s.tool_name,
+                    inputs=dict(s.inputs),
+                    is_consequential=s.is_consequential,
+                    dependencies=list(s.dependencies),
+                )
+                for s in self.steps
+            ],
+        )
+
+
+# Compatibility alias for canonical proposal model
+WorkflowProposal = ReasoningProposal
 
 
 class WorkflowResult(BaseModel):
@@ -469,3 +661,7 @@ class WorkflowResult(BaseModel):
 
     def to_dict(self) -> Dict[str, Any]:
         return self.model_dump()
+
+
+# Compatibility alias for canonical proposal model
+WorkflowProposal = ReasoningProposal
