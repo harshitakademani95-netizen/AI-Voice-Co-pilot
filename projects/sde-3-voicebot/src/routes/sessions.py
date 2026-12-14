@@ -600,8 +600,36 @@ async def _stream_session_events_helper(
                     idle_elapsed += poll_interval
                     try:
                         current_session = session_repository.get(session_id)
+                        # Drain any queued items first and also catch up from session.events so
+                        # cross-loop notifications can never be lost on active or terminal sessions.
+                        while not queue.empty():
+                            pending_evt = queue.get_nowait()
+                            if pending_evt.event_id in sent_event_ids:
+                                continue
+                            sent_event_ids.add(pending_evt.event_id)
+                            if pending_evt.sequence_number > last_sent_seq:
+                                last_sent_seq = pending_evt.sequence_number
+                            idle_elapsed = 0.0
+                            yield _format_sse(pending_evt)
+                            yielded_count += 1
+                            if effective_limit is not None and yielded_count >= effective_limit:
+                                return
+                            if pending_evt.event_type in ("session_stopped", "session_expired", "session_completed", "session_failed"):
+                                return
+
+                        for trailing_evt in current_session.events:
+                            if trailing_evt.sequence_number > last_sent_seq and trailing_evt.event_id not in sent_event_ids:
+                                sent_event_ids.add(trailing_evt.event_id)
+                                last_sent_seq = trailing_evt.sequence_number
+                                idle_elapsed = 0.0
+                                yield _format_sse(trailing_evt)
+                                yielded_count += 1
+                                if effective_limit is not None and yielded_count >= effective_limit:
+                                    return
+                                if trailing_evt.event_type in ("session_stopped", "session_expired", "session_completed", "session_failed"):
+                                    return
+
                         if current_session.state in session_repository.TERMINAL_STATES:
-                            # Allow any cross-loop call_soon_threadsafe callbacks to enqueue before draining
                             await asyncio.sleep(0)
                             while not queue.empty():
                                 pending_evt = queue.get_nowait()
@@ -614,7 +642,8 @@ async def _stream_session_events_helper(
                                 yielded_count += 1
                                 if effective_limit is not None and yielded_count >= effective_limit:
                                     break
-                            for trailing_evt in current_session.events:
+                            refreshed_session = session_repository.get(session_id)
+                            for trailing_evt in refreshed_session.events:
                                 if effective_limit is not None and yielded_count >= effective_limit:
                                     break
                                 if trailing_evt.sequence_number > last_sent_seq and trailing_evt.event_id not in sent_event_ids:
