@@ -1404,6 +1404,30 @@ python demo_week4.py
 - **Log & Traceback Redaction:** `RedactingLogFilter` is attached to `backend.middleware` and root loggers (`src/app.py`), redacting `record.getMessage()`, `record.args`, and formatted exception/traceback text (`record.exc_text`), while `handle_unhandled_exception()` logs only `type(exc).__name__` and a redacted exception message.
 - **Consent Revocation Propagation:** `OptInCaptureAdapter.withdraw_consent()` / `opt_out()` clears `_pending_frames`, `_pending_observations`, `_buffered_context`, `_seen_frame_fingerprints`, `_observation_generator`, and rate limits. Downstream `BoundedContextBuilder` drops `SCREEN` items (`consent_revoked`), `MockReasoningEngine` strips screen context, and `LLMClientAdapter` raises `CapturePermissionError`.
 
+### Measured Latency (Mock-Mode Measurements)
+Measured in **mock mode** (`MOCK_MODE=true`, `is_mock=True`, 100% local deterministic `MockLLMClient`) via `measure_pipeline_iterations()` (`src/telemetry/latency_tracker.py`, `time.perf_counter`) in `python demo_week4.py` Scenario 6.2 over **N = 50** measured iterations after **3** warm-up runs (Python 3.11.9, `projects/sde-3-voicebot/.venv`):
+
+```text
+    --- AGGREGATE SUMMARY (N = 50 real runs, Mock-Mode Measurements) ---
+    - context_build       : count=50 | min=0.035 ms | mean=0.052 ms | p50=0.047 ms | p95=0.087 ms | max=0.129 ms
+    - redaction           : count=50 | min=0.027 ms | mean=0.044 ms | p50=0.038 ms | p95=0.067 ms | max=0.155 ms
+    - prompt_construction : count=50 | min=0.062 ms | mean=0.095 ms | p50=0.083 ms | p95=0.120 ms | max=0.492 ms
+    - llm_adapter         : count=50 | min=0.326 ms | mean=0.907 ms | p50=0.656 ms | p95=2.759 ms | max=3.715 ms
+    - output_validation   : count=50 | min=0.004 ms | mean=0.007 ms | p50=0.007 ms | p95=0.011 ms | max=0.013 ms
+    - TOTAL PIPELINE      : count=50 | min=0.495 ms | mean=1.156 ms | p50=0.893 ms | p95=2.998 ms | max=4.202 ms
+```
+
+| Pipeline Stage | Execution Mode | Iterations (`count`) | Min (ms) | Mean (ms) | Median / p50 (ms) | p95 (ms) | Max (ms) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `context_build` | Mock mode (`MOCK_MODE=true`) | 50 | 0.035 | 0.052 | 0.047 | 0.087 | 0.129 |
+| `redaction` | Mock mode (`MOCK_MODE=true`) | 50 | 0.027 | 0.044 | 0.038 | 0.067 | 0.155 |
+| `prompt_construction` | Mock mode (`MOCK_MODE=true`) | 50 | 0.062 | 0.095 | 0.083 | 0.120 | 0.492 |
+| `llm_adapter` | Mock mode (`MOCK_MODE=true`) | 50 | 0.326 | 0.907 | 0.656 | 2.759 | 3.715 |
+| `output_validation` | Mock mode (`MOCK_MODE=true`) | 50 | 0.004 | 0.007 | 0.007 | 0.011 | 0.013 |
+| `total_pipeline_ms` (`TOTAL PIPELINE`) | Mock mode (`MOCK_MODE=true`) | 50 | 0.495 | 1.156 | 0.893 | 2.998 | 4.202 |
+
+> **Note:** These are mock-mode measurements using `MockLLMClient` and deterministic local processing; real cloud/local LLM inference latency is not measured here.
+
 ### Known Limitations
 - **Regex-Based Redaction:** `src/core/security.py` uses deterministic regexes; novel credential prefixes or heavily obfuscated PII formats may not be matched.
 - **Process-Bound Ephemeral State:** All buffers, observations, fingerprints, and consent flags live strictly in process memory (`list`/`set`) and reset on process exit (`CaptureConfig.max_frame_age_seconds=None` means retained until `withdraw_consent()` or process exit). Nothing is written to disk or a database.
