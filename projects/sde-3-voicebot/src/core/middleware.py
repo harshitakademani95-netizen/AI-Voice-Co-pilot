@@ -9,10 +9,15 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from src.core.errors import AppError
-from src.core.security import redact_sensitive_data
+from src.core.security import (
+    install_redacting_log_filter,
+    redact_sensitive_data,
+    redact_sensitive_text,
+)
 from src.models.error import ErrorPayload, ErrorResponse
 
 logger = logging.getLogger("backend.middleware")
+install_redacting_log_filter(logger)
 
 HEADER_REQUEST_ID = "X-Request-ID"
 HEADER_CORRELATION_ID = "X-Correlation-ID"
@@ -153,8 +158,10 @@ def handle_unhandled_exception(request: Request, exc: Exception) -> JSONResponse
     request_id = getattr(request.state, "request_id", f"req-{uuid.uuid4().hex[:12]}")
     correlation_id = getattr(request.state, "correlation_id", f"corr-{uuid.uuid4().hex[:12]}")
 
+    safe_exc_msg = redact_sensitive_text(str(exc))
     logger.error(
-        f"Unhandled server exception [req_id={request_id}, corr_id={correlation_id}]: {exc}",
+        f"Unhandled server exception [req_id={request_id}, corr_id={correlation_id}] "
+        f"({type(exc).__name__}): {safe_exc_msg}",
         exc_info=True,
     )
 
