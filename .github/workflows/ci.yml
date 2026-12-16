@@ -1,0 +1,47 @@
+name: CI Verification
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    defaults:
+      run:
+        working-directory: projects/sde-3-voicebot
+
+    env:
+      MOCK_MODE: "true"
+      PYTHONPATH: ".:src:packages"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest-timeout
+
+      - name: Run full pytest suite (offline mock mode)
+        run: python -m pytest -q --timeout 60
+
+      - name: Run golden, privacy, consent, and latency suites
+        run: python -m pytest -q --timeout 60 tests/test_golden_dataset.py tests/test_privacy_redaction.py tests/test_log_redaction.py tests/test_consent_withdrawal.py tests/test_consent_propagation.py tests/test_latency_instrumentation.py
+
+      - name: Run Workstream W3 acceptance suite
+        run: python run_tests.py --w3-only
+
+      - name: Run Week 4 hardening demo
+        run: python demo_week4.py

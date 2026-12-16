@@ -27,14 +27,9 @@ def test_typed_error_envelope_structure(client: TestClient):
 
 def test_validation_error_envelope(client: TestClient):
     """Verifies that Pydantic validation errors return the typed error envelope with 422."""
-    from src.core.auth import SESSION_REVIEWER_TOKEN
-
     # Attempt to transition session with an invalid state string
     # First create a valid session
-    create_res = client.post(
-        "/api/v1/sessions",
-        headers={"Authorization": f"Bearer {SESSION_REVIEWER_TOKEN}"},
-    )
+    create_res = client.post("/api/v1/sessions")
     sid = create_res.json()["session_id"]
 
     # Post invalid body

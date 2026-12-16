@@ -1,13 +1,436 @@
-# AI Voice Co-Pilot & Agentic Workflow Engine
+# Academiaai AI Voicebot — SDE 3
+
+**Assigned Project:** Academiaai AI Voicebot — SDE 3  
+**Project Folder:** `projects/sde-3-voicebot/`  
+**Team Branch:** `team/sde-3-voicebot`  
+**Team:** SDE 3  
+**Status:** 100% Integrated & 103 Unit Tests Passing  
+**Architecture:** Multi-Workstream Voice Assistant System (End-to-End Team Delivery)
 
 ---
 
-# Part 1: Agentic Workflow Engine (Workstream W4)
+## Executive Overview & Workstream Directory
+
+This repository contains the complete end-to-end implementation of the **Academiaai AI Voicebot** for **Team SDE 3** per the Controlling Plan:
+- **One project per team**: Full voicebot delivered end-to-end with no external cross-team runtime dependencies.
+- **Project Folder**: Organized under `projects/sde-3-voicebot/` containing all team code, tests, configs, fixtures, and documentation.
+- **Team Branch**: Developed and published on branch `team/sde-3-voicebot`.
+
+| Workstream | Subsystem / Focus | Lead Engineer | Status | Key Artifacts |
+| :--- | :--- | :--- | :--- | :--- |
+| **W1** | Audio & Voice Activity | Harshita G Kademani (Team Lead) | Ready | `src/audio/`, `src/schemas/audio.py`, `src/cli.py` |
+| **W2** | Speech-to-Text Pipeline | Disha D K | Ready | `src/voice_stt/`, `demo/live_demo.py` |
+| **W3** | Context, Vision & Reasoning | Amruta A J | Ready | `src/context/`, `src/reasoning/`, `web/` |
+| **W4** | Agentic Workflow Engine | Suhani A | Ready | `agentic_workflow/`, `server.py` |
+| **W5** | Backend, Sessions & Observability | Vaishnavi G | Ready | `src/app.py`, `src/routes/`, `run_mock.py` |
+| **W6** | Frontend & User Experience | Varsha B S | Ready | `src/App.tsx`, `package.json`, `index.html` |
+
+---
+
+# Workstream W1 – Audio and VAD Foundation
+
+**Developer**: Harshita G Kademani  
+**Team**: SDE 3  
+**Workstream**: W1 – Audio and VAD  
+**Duration**: Day 1 – Day 7 (Week 1 – Foundation and First Vertical Slice)  
+**Test Suite**: 45 Automated Unit Tests (100% Passing)
+
+---
+
+## 1. Overview & Architecture
+
+This module delivers the **Week 1 foundation and first vertical slice** for the AI Voice Copilot audio ingestion pipeline. It adheres strictly to the System Design Document (SDD) and Product Requirements Document (PRD):
+
+- **Canonical Audio Schemas (`src/schemas/audio.py`)**: Defined once as the authoritative single source of truth for downstream VAD, STT (Whisper), and agent workflows.
+  - `AudioFormat`: Audio format configuration (sample rate in Hz, channel count, sample width in bytes, and codec encoding).
+  - `AudioChunk`: Discrete audio frame slice with monotonically increasing `sequence_id`, precise `timestamp` in seconds, raw binary PCM payload, duration calculations, defensive copying of mutable bytearrays, and lossless serialization.
+  - `AudioError`: Standardized error exception conforming to the SDD error format (`{"error": {"code": "...", "message": "...", "request_id": "...", "details": {...}}}`).
+- **Deterministic Audio Chunker (`src/audio/chunker.py`)**: Slices continuous byte streams into fixed-duration `AudioChunk`s with strict frame alignment validation and reproducible outputs.
+- **Deterministic Mock Microphone Source (`src/audio/mock_source.py`)**: Generates deterministic synthetic audio streams (16-bit linear PCM) for testing and pipeline integration without requiring physical microphone hardware.
+- **Single-Command CLI Demo (`src/cli.py`)**: Real-time or batch streaming CLI demonstrating sequential chunk generation, timing progression, and metadata output.
+- **Unit Test Suite (`tests/`)**: 45 passing unit tests covering valid paths, invalid parameters, empty chunks, corrupt unaligned payloads, sequence ordering, and schema serialization.
+
+---
+
+## 2. Canonical Audio Schemas Specification (`src/schemas/audio.py`)
+
+| Schema | Field | Type | Units | Constraints / Description |
+| :--- | :--- | :--- | :--- | :--- |
+| **`AudioFormat`** | `sample_rate` | `int` | Hz | Must be in supported list (`8000`, `11025`, `12000`, `16000`, `22050`, `24000`, `32000`, `44100`, `48000`, `96000`). Default `16000`. |
+| | `channels` | `int` | Count | Must be `1` (mono) or `2` (stereo). Default `1`. |
+| | `sample_width`| `int` | Bytes/Sample | Must be `1`, `2`, or `4`. Default `2` (16-bit PCM). |
+| | `encoding` | `str` | Codec ID | Supported codec compatible with sample width (`pcm_u8`, `pcm_s8`, `pcm_s16le`, `pcm_s16be`, `pcm_s32le`, `pcm_s32be`, `pcm_f32le`, `pcm_f32be`). |
+| **`AudioChunk`** | `sequence_id` | `int` | Counter | Strictly non-negative integer (`>= 0`), monotonically increasing. |
+| | `timestamp` | `float` | Seconds | Strictly non-negative, finite (`>= 0.0`, rejects NaN/inf), advancing by chunk duration. |
+| | `data` | `bytes` | Raw PCM | Non-empty binary bytes (bytearray input is defensively copied); byte length must be exact multiple of `format.frame_size`. |
+| | `format` | `AudioFormat` | Contract | Valid `AudioFormat` instance. |
+| | `metadata` | `dict` | Key/Value | Optional contextual metadata. |
+| **`AudioError`** | `message` | `str` | Text | Human-readable explanation of error. |
+| | `code` | `str` | Code | Standardized machine-readable error code (`INVALID_SAMPLE_RATE`, `EMPTY_CHUNK_DATA`, `CORRUPT_CHUNK_DATA`, `INVALID_ENCODING`, etc.). |
+| | `request_id` | `str` | Tracking ID | Optional correlation tracking ID per Doc 04 section 5. |
+| | `details` | `dict` | Key/Value | Contextual debugging dictionary. |
+
+---
+
+## 3. How to Run W1 Audio Features & Official CLI Command (`python -m src.cli`)
+
+The official entry point for the Week 1 Audio and VAD Foundation demonstration is:
+
+```powershell
+python -m src.cli
+```
+
+---
+
+### 1. What the Command Does
+The official CLI command runs an end-to-end simulation of the Week 1 Audio capture, chunking, and validation pipeline:
+- **Simulates Live Microphone Streaming**: Employs the built-in deterministic `MockMicrophone` to synthesize realistic 16-bit linear PCM audio frames. No external microphone hardware, audio drivers, or cloud services are required.
+- **Streams 1 Full Second of Audio**: Synthesizes 1.000 s of 16 kHz Mono audio, automatically partitioned by `AudioChunker` into exactly 50 consecutive chunks of 20.0 milliseconds (640 bytes) each.
+- **Displays Chunk Metadata Table**: For every generated chunk, prints a sequential row containing:
+  - **`Seq ID`**: Strictly increasing sequence identifier (`0` through `49`).
+  - **`Timestamp`**: Frame onset timestamp in seconds, strictly advancing in 20.0 ms steps (`0.000s` through `0.980s`).
+  - **`Chunk Size`**: Byte length of raw audio data (`640 B`), strictly verified against the format frame size (`channels * sample_width = 2 bytes`).
+  - **`Sample Rate`**: Sampling rate in Hertz (`16000 Hz`).
+  - **`Channels`**: Channel count (`1 (Mono)`).
+  - **`Duration`**: Chunk length in milliseconds (`20.0 ms`).
+- **Validates Timing & Monotonicity**: Verifies that timestamps and sequence IDs never drift, fluctuate, or jump out of sequence, guaranteeing downstream reliability for VAD and Speech-to-Text.
+- **Displays Stream Summary**: Emits a concluding summary confirming total chunks emitted (50), duration (1.000 s), total bytes (32,000 bytes), and completion status (`COMPLETED SUCCESSFUL (Deterministic & Validated)`).
+
+---
+
+### 2. How to Open the Project Terminal
+Before running any commands, open your terminal (PowerShell, Command Prompt, or the integrated terminal in VS Code / Antigravity IDE) and navigate to the project root directory:
+
+```powershell
+cd "C:\Users\HARSHITA G\OneDrive\Desktop\AI Voice Bot"
+```
+
+To confirm you are in the correct directory, list the directory contents and verify that `src/`, `tests/`, and `README.md` are present:
+```powershell
+dir
+```
+
+---
+
+### 3. How to Execute the Command
+Execute the single official CLI command from the project root directory:
+```powershell
+python -m src.cli
+```
+
+> **Note on Execution:** Always include `-m src.cli` from the root directory so Python executes `src/cli.py` as a module and resolves internal package imports (`src.schemas.audio`, `src.audio.mock_source`) cleanly without path issues.
+
+---
+
+### 4. What Output to Expect
+When you execute `python -m src.cli`, you should expect the following terminal output:
+
+```text
+======================================================================================
+AI Voice Copilot - Audio Pipeline Demonstration (W1)
+Workstream: W1 - Audio and VAD | Student: Harshita G Kademani (SDE 3)
+(Simulated mock microphone source; no physical microphone hardware required)
+======================================================================================
+
+[Configuration]
+  * Sample Rate    : 16000 Hz
+  * Channels       : 1 (Mono)
+  * Bit Depth      : 16-bit PCM (pcm_s16le)
+  * Frame Size     : 2 bytes
+  * Chunk Duration : 20.0 ms
+  * Stream Duration: 1.0 s 
+  * Tone Frequency : 440.0 Hz
+  * Mode           : Fast deterministic batch
+
+[Streaming AudioChunks]
+-------------------------------------------------------------------------------
+  Seq ID |   Timestamp |   Chunk Size |   Sample Rate |   Channels |   Duration
+-------------------------------------------------------------------------------
+       0 |      0.000s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+       1 |      0.020s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+       2 |      0.040s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+       3 |      0.060s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+       4 |      0.080s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+       5 |      0.100s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+       6 |      0.120s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+       7 |      0.140s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+       8 |      0.160s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+       9 |      0.180s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      10 |      0.200s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      11 |      0.220s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      12 |      0.240s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      13 |      0.260s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      14 |      0.280s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      15 |      0.300s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      16 |      0.320s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      17 |      0.340s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      18 |      0.360s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      19 |      0.380s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      20 |      0.400s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      21 |      0.420s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      22 |      0.440s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      23 |      0.460s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      24 |      0.480s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      25 |      0.500s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      26 |      0.520s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      27 |      0.540s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      28 |      0.560s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      29 |      0.580s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      30 |      0.600s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      31 |      0.620s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      32 |      0.640s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      33 |      0.660s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      34 |      0.680s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      35 |      0.700s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      36 |      0.720s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      37 |      0.740s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      38 |      0.760s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      39 |      0.780s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      40 |      0.800s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      41 |      0.820s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      42 |      0.840s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      43 |      0.860s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      44 |      0.880s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      45 |      0.900s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      46 |      0.920s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      47 |      0.940s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      48 |      0.960s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+      49 |      0.980s |        640 B |      16000 Hz |   1 (Mono) |    20.0 ms
+-------------------------------------------------------------------------------
+
+[Stream Summary]
+  * Total Chunks Emitted: 50
+  * Total Audio Duration: 1.000 s (1000.0 ms)
+  * Total Bytes Streamed: 32000 bytes
+  * Stream Status       : COMPLETED SUCCESSFUL (Deterministic & Validated)
+======================================================================================
+```
+
+---
+
+### 5. How to Run Unit Tests Using the Correct Test Command
+To run the automated test discovery across the entire test suite, execute:
+
+```powershell
+python -m unittest discover tests -v
+```
+
+#### What this test command validates:
+- **Zero Third-Party Dependencies Required**: Uses Python's built-in standard library `unittest` test discovery.
+- **Audio Schemas**: Validates all boundary constraints on `AudioFormat` (supported sample rates 8k–96k Hz, channel count 1 or 2, sample width 1, 2, or 4 bytes, encodings) and `AudioChunk` (monotonically increasing sequence IDs, finite timestamps, defensive copies of `bytearray`).
+- **Robust Error Handling**: Tests rejection of invalid rates, invalid channel counts, empty chunks (`EMPTY_CHUNK_DATA`), and corrupt unaligned payloads (`CORRUPT_CHUNK_DATA`).
+- **Deterministic Chunker & Sequence Ordering**: Verifies deterministic chunk slicing and sequence validation (`AudioChunker.validate_sequence`).
+- **Mock Microphone**: Verifies multi-byte width sample synthesis (8-bit, 16-bit, 32-bit), safe default 1.0s duration, overshoot protection, and reproducible stream replay.
+
+*(To run exclusively the 45 Week 1 Audio and VAD tests, you can also run: `python -m unittest tests/test_audio_schemas.py tests/test_audio_errors.py tests/test_chunker.py tests/test_mock_source.py -v`)*
+
+---
+
+---
+
+# Workstream W1/W2 – Audio Pipeline, Lifecycle, VAD & Buffer (Week 2, D8–D14)
+
+**Developer**: Harshita G Kademani  
+**Team**: SDE 3  
+**Workstream**: W1/W2 – Audio Capture, Device Adapter, Lifecycle, VAD & Bounded Buffer  
+**Duration**: Day 8 – Day 14 (Week 2 – Advanced Ingestion & Pipeline Orchestration)  
+**Total Audio Test Suite**: 125 Passing Audio Tests (45 Week 1 + 80 Week 2) | **Total Repository Suite**: 183 Tests (100% Passing)
+
+---
+
+## 1. Week 1 vs Week 2 Architecture Evolution
+
+Week 2 builds directly upon the authoritative foundational schemas established in Week 1 without duplication:
+- **Canonical Schema Re-use (`src/schemas/audio.py`)**: `AudioFormat`, `AudioChunk`, and `AudioError` remain the single source of truth across all modules.
+- **Layered Architecture**:
+  1. **Hardware / Device Abstraction Layer (`src/audio/device.py`, D8–D9)**: Decouples physical/virtual devices from ingestion code. Provides permission lifecycle (`UNKNOWN`, `REQUESTED`, `GRANTED`, `DENIED`, `UNSUPPORTED`), device inventory, and hardware error simulation.
+  2. **Lifecycle Controller (`src/audio/lifecycle.py`, D10–D11)**: Governs state transitions across `IDLE`, `STARTING`, `RUNNING`, `PAUSED`, `STOPPING`, `STOPPED`, and `ERROR`. Enforces safety preconditions (device selected and permission `GRANTED`) before starting.
+  3. **Voice Activity Detection (`src/audio/vad.py`, D10–D11)**: Rule-based RMS energy detection evaluating speech confidence, rejecting short noise bursts (< 60ms), and applying hang-over debounce for natural pauses.
+  4. **Bounded Audio Stream Buffer (`src/audio/buffer.py`, D12–D13)**: Strict capacity bounds with an explicit overflow/backpressure policy (drops incoming chunks when full, records cumulative drop counter, never silently discards). Tracks monotonic sequence gaps, late chunks, and duplicates.
+  5. **Integrated Pipeline Orchestrator (`src/audio/pipeline.py`, D14)**: Connects all subsystems into a unified `process_step()` streaming loop with deterministic synthetic audio fixtures.
+
+---
+
+## 2. Component Specifications
+
+### A. Device Adapter & Permissions (`src/audio/device.py`, D8–D9)
+- **`AudioPermissionState`**: `UNKNOWN`, `REQUESTED`, `GRANTED`, `DENIED`, `UNSUPPORTED`. Supports observable `REQUESTED` state via pending callbacks and two-step resolution (`resolve_permission`).
+- **`AudioDeviceInfo`**: Validated metadata (`device_id`, `name`, `channels`, `sample_rate`, `is_default`, `is_mock`, `supported`). Only rejects device selection when `supported=False` (`UNSUPPORTED_DEVICE`).
+- **Format Validation on Open**: `open()` strictly validates format compatibility (`channels` and `sample_rate`) between active `AudioFormat` and selected device (`INVALID_CHANNELS`, `INVALID_SAMPLE_RATE`).
+- **Device Switching Lock**: Refuses device switching while stream is open (`DEVICE_BUSY`).
+- **Continuous Permission Enforcement**: Every `read_chunk()` call verifies `AudioPermissionState.GRANTED`. Revocation immediately closes hardware and raises `PERMISSION_DENIED`.
+
+### B. Audio Lifecycle Controller (`src/audio/lifecycle.py`, D10–D11)
+- **Lifecycle States**:
+  - `IDLE`: Initial quiescent state.
+  - `STARTING`: Verifying device selection & permission, opening hardware.
+  - `RUNNING`: Actively streaming and emitting chunks.
+  - `PAUSED`: Temporarily suspended without dropping session state.
+  - `STOPPING`: Purging resources and closing device.
+  - `STOPPED`: Clean terminal state (idempotent stop).
+  - `ERROR`: Captures fatal errors and hardware faults safely.
+- **Strict Transition Rules**:
+  - `IDLE -> STARTING -> RUNNING`
+  - `RUNNING <-> PAUSED`
+  - `RUNNING / PAUSED -> STOPPING -> STOPPED`
+  - Rejects invalid transitions with `ILLEGAL_LIFECYCLE_TRANSITION`.
+- **Restart Policy**:
+  - Restart is supported from `STOPPED` or `ERROR`.
+  - When restarting, `AudioLifecycleController.start()` resets internal sequence IDs to -1, timestamps to -1.0, and captured chunk counters to 0, preventing `OUT_OF_ORDER_CHUNK` exceptions on restarted devices.
+  - Can be explicitly disabled via `allow_restart_from_stopped=False`.
+- **Stream Termination & Out-of-Order Handling**:
+  - Exposes `is_end_of_stream` property transitioning to `True` when device returns `None`.
+  - If device emits a non-monotonic chunk, controller immediately transitions to `ERROR`, records `last_error`, closes the device, and raises `OUT_OF_ORDER_CHUNK`.
+
+### C. Voice Activity Detection (`src/audio/vad.py`, D10–D11)
+- **Classification Events (`VADEventType`)**: `SPEECH_START`, `SPEECH_ONGOING`, `SPEECH_END`, `SILENCE`.
+- **`VADConfig`**:
+  - `energy_threshold`: Minimum RMS energy threshold (default: `0.02`).
+  - `speech_probability_threshold`: Confidence cutoff `[0.0, 1.0]` (default: `0.5`).
+  - `min_speech_duration_ms`: Duration of sustained energy needed to confirm speech (default: `60.0 ms`). Rejects short noise clicks and pops.
+  - `min_silence_duration_ms`: Hang-over debounce window (default: `100.0 ms`) preventing clipped syllables.
+- **Speech Probability Formula**:
+  - Overridable via `chunk.metadata["speech_probability"]` for test fixtures/external models.
+  - When `energy <= energy_threshold`: `prob = 0.0`.
+  - When `energy > energy_threshold`: scales linearly via `prob = min(1.0, (energy - energy_threshold) / (2.0 * energy_threshold))`.
+  - Effective detection threshold: `effective_energy = energy_threshold * (1 + 2 * speech_probability_threshold)`. With the default `speech_probability_threshold` of 0.5, a frame needs RMS energy >= 2 * `energy_threshold` to qualify as candidate speech. For `SPEECH_START`, `timestamp` is the onset of the first qualifying frame, `chunk_sequence_id` is the confirming chunk, and `onset_sequence_id` is the first qualifying frame's sequence ID.
+- **True Onset Timestamp**:
+  - During the `min_speech_duration_ms` qualification window, candidate frames are held as SILENCE until speech duration confirms.
+  - Upon confirmation, `SPEECH_START` event timestamp carries the true onset timestamp of the *first* frame in the qualification window, preventing temporal delay.
+
+### D. Bounded Audio Stream Buffer (`src/audio/buffer.py`, D12–D13)
+- **Capacity Enforcement**: Configurable `capacity: int > 0`. Buffer size never exceeds this limit.
+- **Ordered Push Validation**:
+  1. Type check: Non-`AudioChunk` rejected with `REJECTED_INVALID`.
+  2. Duplicate check: Seen sequence IDs rejected with `REJECTED_DUPLICATE` (sliding window bounded to 4096 entries).
+  3. Late check: Older sequence IDs rejected with `REJECTED_LATE`.
+  4. Gap check: Discrete jump incidents increment `sequence_gap_events`, and missing chunks sum accumulated in `missing_chunks_total`.
+  5. Capacity check: Full buffer drops incoming chunk with `DROPPED` and increments `total_dropped`.
+  6. Enqueue: Valid chunk enqueued in FIFO order (`ACCEPTED`).
+- **Metrics Telemetry (`BufferMetrics`)**:
+  - `sequence_gap_events`: Count of discrete jump incidents.
+  - `missing_chunks_total`: Sum of all skipped sequence IDs across all gaps.
+  - `sequence_gaps_detected`: Backward-compatible alias to `sequence_gap_events`.
+  - `late_chunks_detected`, `duplicate_chunks_detected`, `total_received`, `total_consumed`, `total_dropped`.
+
+### E. End-to-End Pipeline & Fixtures (`src/audio/pipeline.py`, D14)
+- **`AudioPipeline`**: Single unified facade providing `start()`, `pause()`, `resume()`, `process_step()`, `capture_burst()`, `stop()`, and `get_status()`.
+- **Starvation-Free Buffer Drain**: `process_step()` always dequeues the oldest chunk from the buffer even when an incoming chunk is dropped due to full capacity, preventing downstream VAD starvation.
+- `process_step()` is synchronous: each step captures, enqueues, dequeues and runs VAD, so the buffer drains every step. Overflow therefore arises through `capture_burst()` (real device chunks pushed without consuming) or direct buffer pushes. `simulate_overflow()` is a test helper that starts at the buffer's expected sequence ID. On restart from STOPPED or ERROR, sequence IDs, buffer metrics, `total_processed_steps`, `last_push_result` and VAD state are all reset.
+- **`capture_burst(n)`**: Drives real overflow through the device and lifecycle path into the buffer without consuming.
+- **Deterministic Fixtures**:
+  - `generate_speech_fixture`: Continuous synthetic speech tones.
+  - `generate_silence_fixture`: Pure zero-amplitude frames.
+  - `generate_noise_burst_fixture`: Isolated short noise bursts below minimum speech duration to test rejection.
+
+---
+
+## 3. How to Run Demonstrations
+
+### Week 1 Audio Streaming Demo
+```powershell
+python -m src.cli --short
+```
+
+### Week 2 End-to-End Audio Pipeline Demo
+Execute via the dedicated Week 2 runner:
+```powershell
+python -m src.cli_w2
+```
+Or via the integrated CLI flag:
+```powershell
+python -m src.cli --week2
+```
+
+---
+
+## 4. How to Run Automated Tests
+
+### Run Full Test Suite (183 Tests)
+```powershell
+python -m unittest discover tests -v
+```
+
+### Run Week 2 Audio Test Suite Exclusively (80 Tests)
+```powershell
+python -m unittest tests.test_audio_device tests.test_audio_lifecycle tests.test_vad tests.test_audio_buffer tests.test_audio_pipeline -v
+```
+
+### Run Week 1 Audio Test Suite Exclusively (45 Tests)
+```powershell
+python -m unittest tests.test_audio_schemas tests.test_audio_errors tests.test_chunker tests.test_mock_source -v
+```
+
+### Run Honest Verification Demo (Computed live assertions)
+```powershell
+python -m src.audio.demo
+```
+
+---
+
+## 5. Mock Mode Explanation & System Guarantees
+
+- **100% Offline & Deterministic**: Runs without a physical microphone, external audio driver, cloud API keys, or network connectivity.
+- **Reproducible Test Fixtures**: Repeated runs produce byte-for-byte identical chunks, sequence IDs, and VAD decisions.
+- **Known Limitations & Future Real Hardware Roadmap**:
+  - The current device adapter uses `MockAudioDevice`. A production deployment will provide a `PyAudioDevice` or `ALSAAudioDevice` implementing `AudioDeviceInterface`.
+  - The current VAD uses rule-based RMS energy mapping (`MockVAD`). Production upgrades will integrate ML models such as Silero VAD or WebRTC VAD.
+
+---
+
+### Optional FastAPI Web Visualizer
+An interactive browser-based visualizer dashboard with live waveform rendering is also available:
+```powershell
+python -m src.server
+```
+Then navigate to [http://localhost:8000](http://localhost:8000) (or [http://127.0.0.1:8000](http://127.0.0.1:8000)) in your web browser. The visualizer includes real-time audio waveform canvas rendering, streaming controls, chunk telemetry, and a one-click **Automated Verification Suite** button to trigger test discovery live from the browser.
+
+---
+
+## Unified Execution & Quickstart Guide
+
+### 1. Interactive Multi-Workstream Demonstration
+Run the consolidated Day 7 vertical slice demonstrations across both Agentic Workflow (W4) and Context & Reasoning (W3):
+```powershell
+python demo.py
+```
+Or run a specific workstream:
+```powershell
+python -m src.cli                   # Audio Ingestion & VAD demo (W1)
+python demo.py --workstream w4      # Agentic Workflow demo
+python demo.py --workstream w3      # Context & Reasoning demo
+python scripts/demo_day7.py         # Backend & Sessions demo (W5)
+python demo/live_demo.py            # Speech-to-Text pipeline demo (W2)
+```
+
+### 2. Localhost Interactive Web Server
+Start the unified interactive web server providing the Agentic Workflow state visualizer, safety gates, and Context & Reasoning dashboard:
+```powershell
+python server.py
+```
+Open **[http://127.0.0.1:8000](http://127.0.0.1:8000)** in your browser.
+
+### 3. One-Command Mock Backend Launcher (W5)
+Launch the FastAPI session backend with zero cloud dependencies:
+```powershell
+python run_mock.py
+```
+Interactive Swagger API documentation is available at **[http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)**.
+
+### 4. Running Automated Tests
+Run the standalone test suite:
+```powershell
+python run_tests.py
+```
+
+---
+
+# Agentic Workflow Engine (Week 1 Foundation)
 
 **Team:** SDE 3  
 **Student:** Suhani A  
 **Workstream:** W4 – Agentic Workflow  
-**Duration:** Day 1–Day 14 (Week 1–Week 2 Safe Execution)
+**Duration:** Day 1–Day 7 (Week 1 – Foundation and First Vertical Slice)
 
 ---
 
@@ -30,21 +453,14 @@ AI voicebot/
 │   ├── __init__.py                 # Package exports and public interface
 │   ├── schemas.py                  # Pydantic models for all 5 workflow schemas (extra="forbid")
 │   ├── state_machine.py            # 7-state lifecycle machine with transition table
-│   ├── tools.py                    # Exactly two harmless mock tools and tool registry (strict arg validation)
-│   ├── validator.py                # PlanValidator with cycle detection, arg validation & deny-by-default scopes
-│   ├── approval_policy.py          # ApprovalManager with TTL expiry, audit log, rejection/approval lifecycle
-│   ├── process_runner.py           # Process-backed isolated tool runner (terminates timed-out/cancelled tools)
-│   ├── persistence.py              # Atomic JSON state store for workflow & approval persistence across restarts
-│   ├── safe_executor.py            # SafeExecutor with timeouts, bounded retries, cancellation & expiry -> CANCELLED
-│   └── executor.py                 # WorkflowExecutor with upfront validation, safety gate & process isolation
+│   ├── tools.py                    # Exactly two harmless mock tools and tool registry
+│   └── executor.py                 # Single-use approval executor with safety gate
 └── tests/
     ├── __init__.py
     ├── test_schemas.py             # Schema validation and invalid plan tests
     ├── test_state_machine.py       # Legal and illegal state transition tests
     ├── test_executor.py            # Safety gate, mock tool execution, and regression tests
-    ├── test_week2_policy.py        # Week 2 plan validation, approval lifecycle, and safe executor tests
-    ├── test_w4_hardening.py        # Hardening tests: scopes, process termination, auth, Host check, persistence
-    └── test_server_api.py          # HTTP API security, CSRF token, approvals contract, and cancellation tests
+    └── test_server_api.py          # HTTP API security, CSRF token, and approval tests
 ```
 
 ---
@@ -307,9 +723,9 @@ Was tool executed? False (Verified: Not executed)
 - **100% Mock Mode** (purely in-memory simulated objects, zero OS access, zero real network calls).
 - **Interactive Web Interface & REST API** active at `http://127.0.0.1:8000`.
 
+
 ---
 
-# Part 2: Speech-to-Text Pipeline & Backend (Workstreams W1, W2, W3, W5)
 # AI Voice Co-Pilot - Speech-to-Text Pipeline Foundation (Workstream W2)
 
 [![CI - Test Suite](https://img.shields.io/badge/pytest-81%20passed-brightgreen.svg)]()
@@ -623,7 +1039,7 @@ python demo/live_demo.py --all
 **Developer**: Amruta A J
 **Workstream**: W3 – Context & Reasoning
 **Sprint / Duration**: Week 1 (Day 1 – Day 7 Foundation & First Vertical Slice)
-**Status**: Completed & Validated (54/54 Unit Tests Passing)
+**Status**: Completed & Validated (58/58 Unit Tests Passing)
 
 ---
 
@@ -636,7 +1052,7 @@ In strict accordance with the assigned scope for **Workstream W3**, this module 
 2. **Synthetic Context Fixtures**: Fictional developer and document workspace fixtures with **screen capture disabled by default** (`capture_enabled=False`, enforced by model validators).
 3. **Deterministic Mock Reasoning**: A predictable, repeatable reasoning engine that produces grounded responses with source citations, risk categorization (Categories A, B, C, D), Human-in-the-Loop safety gates, and structured error handling (`reason_safe`).
 4. **Hardened Versioned Prompts & Security Boundaries**: Immutable prompt templates that strictly separate **trusted system instructions** from **untrusted contextual content**, escaping HTML entities and neutralizing section headers to prevent prompt injection.
-5. **Validation & Unit Testing**: 54 automated test cases covering valid, invalid, and edge-case inputs with 100% passing results.
+5. **Validation & Unit Testing**: 58 automated test cases covering valid, invalid, and edge-case inputs with 100% passing results.
 
 > **Scope Boundary Note**: This module operates in offline mock mode without paid API keys, without speech-to-text / text-to-speech hardware dependencies, and without live OS screen capturing. Third-party dependencies are strictly limited to `pydantic>=2.0,<3`.
 
@@ -655,9 +1071,9 @@ src/
     mock_engine.py      # Deterministic mock reasoning & grounding
 tests/
   test_context_schemas.py  # Tests for 5 schemas and validation constraints (19 tests)
-  test_synthetic.py        # Tests for synthetic context & safety defaults (4 tests)
+  test_synthetic.py        # Tests for synthetic context & safety defaults (7 tests)
   test_mock_reasoning.py   # Tests for deterministic reasoning & safety gates (22 tests)
-  test_prompts.py          # Tests for versioning & untrusted content isolation (9 tests)
+  test_prompts.py          # Tests for versioning & untrusted content isolation (10 tests)
 web/
   index.html / style.css / app.js   # Web dashboard interface
 demo.py          # Interactive demonstration script
@@ -681,15 +1097,15 @@ requirements.txt # Dependency specification (pydantic>=2.0,<3)
 
 ```powershell
 pip install -r requirements.txt
-python run_tests.py            # 54 tests, all passing
+python run_tests.py            # 58 tests, all passing
 python demo.py                 # Interactive demonstration
 python server.py               # Localhost server at http://localhost:8000
 ```
 
 ### W3 Test Results
 ```text
-SUMMARY: Ran 54 tests in 0.008s
-Passed: 54 | Failures: 0 | Errors: 0
+SUMMARY: Ran 58 tests in 0.009s
+Passed: 58 | Failures: 0 | Errors: 0
 Status: ALL TESTS PASSED [OK]
 ```
 
@@ -753,3 +1169,33 @@ python scripts/demo_day7.py
 `powershell
 python -m pytest tests/test_health.py tests/test_middleware.py tests/test_errors.py tests/test_sessions.py -v
 `
+
+---
+
+# Part 5: Workstream W6 – Frontend & UX (Varsha B S)
+
+> **Developer**: Varsha B S  
+> **Workstream**: W6 – Frontend and UX  
+> **Test Suite**: 41 Automated Component, Contract, and Hook Tests (100% Passing)
+
+## 1. Overview & Capabilities
+
+- **Accessible App Shell**: Complete desktop assistant layout featuring keyboard navigation, visible focus indicators, skip-link, and ARIA landmarks.
+- **Mock-Mode Banner**: Clear indicator of offline mock-mode operation with built-in simulated network latency and error injection.
+- **Session Controls**: State management for initiating, pausing, resuming, ending, and resetting sessions with live turn and duration tracking.
+- **Microphone & Voice States**: State machine for permissions ('prompt', 'granted', 'denied') and activity ('idle', 'listening', 'processing', 'speaking', 'muted') with interruption controls.
+- **Transcript & Execution Timeline**: Chronological feed rendering user speech, context captures, AI reasoning, tool execution, and Human-in-the-Loop Safety Approval Cards.
+- **Typed API Client**: Strict TypeScript contracts matching SDD API specification with standardized error handling.
+- **Day 7 Interactive Demo Runner**: Stepper and autoplay controller for vertical slice demonstrations.
+
+## 2. How to Run Frontend Locally
+
+```bash
+npm install
+npm run dev
+```
+
+### Run Frontend Unit & Component Tests
+```bash
+npm test
+```

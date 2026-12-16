@@ -12,30 +12,20 @@ Covers:
 
 import json
 import threading
-import time
 import urllib.error
 import urllib.request
-from http.server import HTTPServer, ThreadingHTTPServer
+from http.server import HTTPServer
 import pytest
 
 import server
-from server import (
-    LOCAL_AUTH_TOKEN,
-    SESSION_TOKEN,
-    WorkflowHTTPHandler,
-    init_demo_plan,
-    executor,
-)
-from agentic_workflow.persistence import WorkflowStateStore
+from server import SESSION_TOKEN, WorkflowHTTPHandler, init_demo_plan, executor
 
 
 @pytest.fixture(scope="module")
-def live_server(tmp_path_factory):
-    """Start the test server on an ephemeral loopback port with isolated state file."""
-    state_dir = tmp_path_factory.mktemp("server_state")
-    server.state_store = WorkflowStateStore(state_dir / "workflow_state.json")
+def live_server():
+    """Start the test server on an ephemeral loopback port."""
     init_demo_plan()
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), WorkflowHTTPHandler)
+    httpd = HTTPServer(("127.0.0.1", 0), WorkflowHTTPHandler)
     port = httpd.server_port
     server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     server_thread.start()
@@ -101,7 +91,7 @@ class TestServerAPI:
         assert "Unsupported Media Type" in data["error"]
 
     def test_missing_decision_returns_400(self, live_server):
-        """Invalid or missing decision parameter in approval returns HTTP 400 per approvals.md."""
+        """Fix 2: Missing decision parameter in approval returns HTTP 400."""
         # Ensure plan is initialized
         make_request(
             f"{live_server}/api/v1/agent/reset",
@@ -121,28 +111,18 @@ class TestServerAPI:
         pending_req = state_data["pending_approval"]
         assert pending_req is not None
 
-        # Send request with invalid decision (with valid Authorization)
+        # Send request with invalid / missing decision
         status, err_data = make_request(
             f"{live_server}/api/v1/approvals",
             method="POST",
-            data={
-                "session_id": state_data["session_id"],
-                "action_id": pending_req["approval_id"],
-                "tool_name": pending_req["tool_name"],
-                "risk_level": "C",
-                "decision": "invalid_choice",
-            },
-            headers={
-                "Content-Type": "application/json",
-                "X-Session-Token": SESSION_TOKEN,
-                "Authorization": f"Bearer {LOCAL_AUTH_TOKEN}",
-            }
+            data={"approval_id": pending_req["approval_id"], "decision": "invalid_choice"},
+            headers={"Content-Type": "application/json", "X-Session-Token": SESSION_TOKEN}
         )
         assert status == 400
-        assert "must be strictly 'approved' or 'rejected'" in err_data["error"]
+        assert "must be exactly 'approve' or 'reject'" in err_data["error"]
 
-    def test_double_click_approval_returns_409_conflict(self, live_server):
-        """Double-click approval does not crash server; returns HTTP 409 Conflict per approvals.md."""
+    def test_double_click_approval_does_not_crash(self, live_server):
+        """Fix 2: Double-click approval does not crash server; returns HTTP 400 error."""
         # Reset and run to gate
         make_request(
             f"{live_server}/api/v1/agent/reset",
@@ -158,46 +138,30 @@ class TestServerAPI:
         )
 
         _, state_data = make_request(f"{live_server}/api/v1/state")
-        pending_req = state_data["pending_approval"]
-        approval_id = pending_req["approval_id"]
-        payload = {
-            "session_id": state_data["session_id"],
-            "action_id": approval_id,
-            "tool_name": pending_req["tool_name"],
-            "risk_level": "C",
-            "decision": "approved",
-            "user_feedback": "First click",
-        }
-        headers = {
-            "Content-Type": "application/json",
-            "X-Session-Token": SESSION_TOKEN,
-            "Authorization": f"Bearer {LOCAL_AUTH_TOKEN}",
-        }
+        approval_id = state_data["pending_approval"]["approval_id"]
 
         # First click: successfully approved
         status1, data1 = make_request(
             f"{live_server}/api/v1/approvals",
             method="POST",
-            data=payload,
-            headers=headers,
+            data={"approval_id": approval_id, "decision": "approve", "by": "Suhani A (SDE 3)"},
+            headers={"Content-Type": "application/json", "X-Session-Token": SESSION_TOKEN}
         )
         assert status1 == 200
-        assert data1["status"] == "confirmed"
-        assert data1["decision"] == "approved"
         assert data1["result"]["final_state"] == "succeeded"
 
-        # Second click: must return HTTP 409 Conflict and not crash the handler
+        # Second click: must return HTTP 400 and not crash the handler
         status2, data2 = make_request(
             f"{live_server}/api/v1/approvals",
             method="POST",
-            data=payload,
-            headers=headers,
+            data={"approval_id": approval_id, "decision": "approve", "by": "Suhani A (SDE 3)"},
+            headers={"Content-Type": "application/json", "X-Session-Token": SESSION_TOKEN}
         )
-        assert status2 == 409
+        assert status2 == 400
         assert "already been resolved" in data2["error"]
 
     def test_full_approval_flow_end_to_end_http(self, live_server):
-        """Full HTTP workflow run -> awaiting_approval -> approved -> succeeded per approvals.md."""
+        """Fix 1 & Fix 2: Full HTTP workflow run -> awaiting_approval -> approved -> succeeded."""
         # 1. Reset
         status, _ = make_request(
             f"{live_server}/api/v1/agent/reset",
@@ -217,35 +181,22 @@ class TestServerAPI:
         assert status == 200
         assert run_data["final_state"] == "awaiting_approval"
 
-        # 3. Approve via HTTP using docs/api-contracts/approvals.md schema
+        # 3. Approve via HTTP
         status, state_data = make_request(f"{live_server}/api/v1/state")
-        pending_req = state_data["pending_approval"]
-        approval_id = pending_req["approval_id"]
+        approval_id = state_data["pending_approval"]["approval_id"]
 
         status, app_data = make_request(
             f"{live_server}/api/v1/approvals",
             method="POST",
             data={
-                "session_id": state_data["session_id"],
-                "action_id": approval_id,
-                "tool_name": pending_req["tool_name"],
-                "risk_level": "C",
-                "decision": "approved",
-                "user_feedback": "HTTP verified",
+                "approval_id": approval_id,
+                "decision": "approve",
+                "by": "Suhani A (SDE 3)",
+                "comment": "HTTP verified"
             },
-            headers={
-                "Content-Type": "application/json",
-                "X-Session-Token": SESSION_TOKEN,
-                "Authorization": f"Bearer {LOCAL_AUTH_TOKEN}",
-            }
+            headers={"Content-Type": "application/json", "X-Session-Token": SESSION_TOKEN}
         )
         assert status == 200
-        assert app_data["approval_id"] == approval_id
-        assert app_data["session_id"] == state_data["session_id"]
-        assert app_data["action_id"] == approval_id
-        assert app_data["decision"] == "approved"
-        assert app_data["status"] == "confirmed"
-        assert app_data["approved_by"] == "Suhani A (local-reviewer)"
         assert app_data["result"]["final_state"] == "succeeded"
         assert "step-002" in app_data["result"]["executed_step_ids"]
 

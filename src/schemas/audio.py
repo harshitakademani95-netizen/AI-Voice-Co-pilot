@@ -18,9 +18,6 @@ import binascii
 from dataclasses import dataclass, field
 import math
 from typing import Any, Dict, FrozenSet, Optional
-from uuid import uuid4
-
-from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 # Standard audio sample rates supported across voice and speech processing pipelines
@@ -337,156 +334,125 @@ class AudioFormat:
         )
 
 
-class AudioChunk(BaseModel):
+@dataclass(frozen=True)
+class AudioChunk:
     """
-    Canonical AudioChunk contract across W1 (Audio/VAD) and W2 (STT).
+    Audio chunk contract representing a slice of audio data in the pipeline.
 
-    Supports both W1 PCM positional/keyword construction (sequence_id, timestamp,
-    data, format, metadata; raising AudioError) and W2 STT streaming keyword
-    construction (sequence_number, sample_rate, duration_ms, is_last, chunk_id).
+    Fields & Constraints:
+        sequence_id:
+            - Type: int
+            - Units: Monotonically increasing counter (0, 1, 2, ...)
+            - Constraints: Must be non-negative integer (>= 0).
+        timestamp:
+            - Type: float
+            - Units: Seconds (relative offset from stream start or POSIX timestamp)
+            - Constraints: Must be non-negative, finite float or int (>= 0.0).
+        data:
+            - Type: bytes
+            - Units: Raw binary PCM bytes
+            - Constraints: Must be non-empty bytes. Length must be an exact integer
+                           multiple of format.frame_size (channels * sample_width).
+                           Mutable bytearray inputs are copied to immutable bytes upon init.
+        format:
+            - Type: AudioFormat
+            - Constraints: Must be a valid AudioFormat instance.
+        metadata:
+            - Type: Dict[str, Any]
+            - Units: Optional arbitrary annotations (e.g. source_id, snr, vad_flag)
+            - Constraints: Dictionary, defaults to empty dict.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
-
-    sequence_id: int = Field(..., ge=0)
-    timestamp: float = Field(default=0.0, ge=0.0)
+    sequence_id: int
+    timestamp: float
     data: bytes
-    format: AudioFormat = Field(default_factory=AudioFormat)
-    metadata: Dict[str, Any] = Field(default_factory=dict)
-    chunk_id: str = Field(default_factory=lambda: str(uuid4()))
-    sequence_number_value: Optional[int] = Field(default=None, ge=0, alias="sequence_number")
-    duration_ms_value: Optional[float] = Field(default=None, ge=0.0)
-    sample_rate_value: Optional[int] = Field(default=None, gt=0)
-    is_last: bool = Field(default=False)
+    format: AudioFormat = field(default_factory=AudioFormat)
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        if args:
-            arg_names = ("sequence_id", "timestamp", "data", "format", "metadata")
-            for idx, val in enumerate(args):
-                if idx < len(arg_names):
-                    kwargs.setdefault(arg_names[idx], val)
+    def __post_init__(self) -> None:
+        """Validate sequence ID, timestamp, and byte payload integrity."""
+        # 0. Defensive copies: convert mutable bytearray to immutable bytes and shallow copy metadata
+        if isinstance(self.data, (bytes, bytearray)):
+            object.__setattr__(self, "data", bytes(self.data))
+        if isinstance(self.metadata, dict):
+            object.__setattr__(self, "metadata", dict(self.metadata))
 
-        is_stt_mode = (
-            "sequence_number" in kwargs
-            and "sequence_id" not in kwargs
-            and "format" not in kwargs
-        )
-
-        if is_stt_mode:
-            seq_num = kwargs["sequence_number"]
-            kwargs["sequence_id"] = seq_num
-            sr = kwargs.pop("sample_rate", 16000)
-            kwargs["sample_rate_value"] = sr
-            if "duration_ms" in kwargs:
-                kwargs["duration_ms_value"] = kwargs.pop("duration_ms")
-            if isinstance(sr, int) and sr in SUPPORTED_SAMPLE_RATES:
-                kwargs["format"] = AudioFormat(sample_rate=sr)
-            else:
-                kwargs["format"] = AudioFormat()
-            super().__init__(**kwargs)
-            return
-
-        # W1 PCM validation mode (raises AudioError)
-        fmt = kwargs.get("format", AudioFormat())
-        if not isinstance(fmt, AudioFormat):
+        # 1. Validate format
+        if not isinstance(self.format, AudioFormat):
             raise AudioError(
-                message=f"Expected format to be an AudioFormat instance, got {type(fmt).__name__}.",
+                message=f"Expected format to be an AudioFormat instance, got {type(self.format).__name__}.",
                 code="INVALID_FORMAT",
-                details={"format": type(fmt).__name__},
+                details={"format": type(self.format).__name__},
             )
-        kwargs["format"] = fmt
 
-        seq_id = kwargs.get("sequence_id")
-        if not isinstance(seq_id, int) or isinstance(seq_id, bool):
+        # 2. Validate sequence_id
+        if not isinstance(self.sequence_id, int) or isinstance(self.sequence_id, bool):
             raise AudioError(
-                message=f"Sequence ID must be an integer (received: {type(seq_id).__name__}).",
+                message=f"Sequence ID must be an integer (received: {type(self.sequence_id).__name__}).",
                 code="INVALID_SEQUENCE_ID",
-                details={"sequence_id": seq_id},
+                details={"sequence_id": self.sequence_id},
             )
-        if seq_id < 0:
+        if self.sequence_id < 0:
             raise AudioError(
-                message=f"Sequence ID must be non-negative (received: {seq_id}).",
+                message=f"Sequence ID must be non-negative (received: {self.sequence_id}).",
                 code="INVALID_SEQUENCE_ID",
-                details={"sequence_id": seq_id},
+                details={"sequence_id": self.sequence_id},
             )
 
-        ts = kwargs.get("timestamp", 0.0)
-        if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+        # 3. Validate timestamp (must be numeric, finite, non-negative)
+        if not isinstance(self.timestamp, (int, float)) or isinstance(self.timestamp, bool):
             raise AudioError(
-                message=f"Timestamp must be a float or integer (received: {type(ts).__name__}).",
+                message=f"Timestamp must be a float or integer (received: {type(self.timestamp).__name__}).",
                 code="INVALID_TIMESTAMP",
-                details={"timestamp": ts},
+                details={"timestamp": self.timestamp},
             )
-        if not math.isfinite(ts):
+        if not math.isfinite(self.timestamp):
             raise AudioError(
-                message=f"Timestamp must be a finite number (received: {ts}).",
+                message=f"Timestamp must be a finite number (received: {self.timestamp}).",
                 code="INVALID_TIMESTAMP",
-                details={"timestamp": ts},
+                details={"timestamp": self.timestamp},
             )
-        if ts < 0:
+        if self.timestamp < 0:
             raise AudioError(
-                message=f"Timestamp must be non-negative (received: {ts} s).",
+                message=f"Timestamp must be non-negative (received: {self.timestamp} s).",
                 code="INVALID_TIMESTAMP",
-                details={"timestamp": ts},
+                details={"timestamp": self.timestamp},
             )
 
-        raw_data = kwargs.get("data")
-        if not isinstance(raw_data, (bytes, bytearray)):
+        # 4. Validate data type
+        if not isinstance(self.data, bytes):
             raise AudioError(
-                message=f"Chunk data must be bytes or bytearray (received: {type(raw_data).__name__}).",
+                message=f"Chunk data must be bytes or bytearray (received: {type(self.data).__name__}).",
                 code="INVALID_CHUNK_DATA",
-                details={"data_type": type(raw_data).__name__},
+                details={"data_type": type(self.data).__name__},
             )
-        data_bytes = bytes(raw_data)
-        if len(data_bytes) == 0:
+
+        # 5. Validate empty data
+        if len(self.data) == 0:
             raise AudioError(
                 message="Audio chunk data cannot be empty (0 bytes received).",
                 code="EMPTY_CHUNK_DATA",
-                details={"size_bytes": 0, "sequence_id": seq_id},
+                details={"size_bytes": 0, "sequence_id": self.sequence_id},
             )
-        frame_size = fmt.frame_size
-        remainder = len(data_bytes) % frame_size
+
+        # 6. Validate corrupt/unaligned data (must align with frame_size = channels * sample_width)
+        frame_size = self.format.frame_size
+        remainder = len(self.data) % frame_size
         if remainder != 0:
             raise AudioError(
                 message=(
-                    f"Corrupt audio chunk: byte length {len(data_bytes)} is not aligned with "
-                    f"frame size {frame_size} bytes ({fmt.channels} channels * "
-                    f"{fmt.sample_width} bytes/sample). Remainder: {remainder} bytes."
+                    f"Corrupt audio chunk: byte length {len(self.data)} is not aligned with "
+                    f"frame size {frame_size} bytes ({self.format.channels} channels * "
+                    f"{self.format.sample_width} bytes/sample). Remainder: {remainder} bytes."
                 ),
                 code="CORRUPT_CHUNK_DATA",
                 details={
-                    "data_length": len(data_bytes),
+                    "data_length": len(self.data),
                     "frame_size": frame_size,
                     "remainder": remainder,
-                    "sequence_id": seq_id,
+                    "sequence_id": self.sequence_id,
                 },
             )
-        kwargs["data"] = data_bytes
-        if isinstance(kwargs.get("metadata"), dict):
-            kwargs["metadata"] = dict(kwargs["metadata"])
-        super().__init__(**kwargs)
-
-    @field_validator("data", mode="before")
-    @classmethod
-    def _validate_data_bytes(cls, v: Any) -> bytes:
-        if not isinstance(v, (bytes, bytearray)):
-            raise ValueError("AudioChunk data must be bytes or bytearray.")
-        return bytes(v)
-
-    @field_validator("timestamp", "duration_ms_value")
-    @classmethod
-    def _validate_finite(cls, v: Optional[float]) -> Optional[float]:
-        if v is not None and not math.isfinite(v):
-            raise ValueError("AudioChunk float field must be finite.")
-        return v
-
-    @property
-    def sequence_number(self) -> int:
-        return self.sequence_number_value if self.sequence_number_value is not None else self.sequence_id
-
-    @property
-    def sample_rate(self) -> int:
-        return self.sample_rate_value if self.sample_rate_value is not None else self.format.sample_rate
 
     @property
     def size_bytes(self) -> int:
@@ -506,8 +472,6 @@ class AudioChunk(BaseModel):
     @property
     def duration_ms(self) -> float:
         """Audio duration represented by this chunk in milliseconds."""
-        if self.duration_ms_value is not None:
-            return self.duration_ms_value
         return self.duration_seconds * 1000.0
 
     def to_dict(self, include_base64_data: bool = True) -> Dict[str, Any]:

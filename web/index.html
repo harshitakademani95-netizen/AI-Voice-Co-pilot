@@ -41,20 +41,6 @@
       </div>
     </header>
 
-    <!-- In-Memory Reviewer / Admin Authentication Bar -->
-    <section class="auth-bar" aria-label="Reviewer Authentication" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 18px;margin-bottom:14px;border-radius:10px;background:rgba(15,23,42,0.7);border:1px solid rgba(148,163,184,0.2);">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <span id="auth-status-badge" class="status-pill" style="font-size:12px;">Not signed in</span>
-        <span id="auth-error-msg" style="font-size:12px;color:#fca5a5;"></span>
-      </div>
-      <form id="auth-login-form" style="display:flex;align-items:center;gap:8px;" autocomplete="off">
-        <input type="text" id="auth-username" placeholder="Username (reviewer / admin)" aria-label="Username" style="padding:5px 10px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:#0f172a;color:#e2e8f0;font-size:12px;width:165px;">
-        <input type="password" id="auth-password" placeholder="Password" aria-label="Password" style="padding:5px 10px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:#0f172a;color:#e2e8f0;font-size:12px;width:140px;">
-        <button type="submit" id="btn-auth-login" class="btn btn-primary btn-sm">Sign In</button>
-      </form>
-      <button type="button" id="btn-auth-logout" class="btn btn-secondary btn-sm hidden">Sign Out</button>
-    </section>
-
     <!-- Main Workspace -->
     <main class="main-layout">
       <!-- Left Column: Scenario & Query Input -->
@@ -174,9 +160,7 @@
             <div class="gate-actions">
               <button type="button" id="btn-approve-action" class="btn btn-success btn-sm">Approve Action</button>
               <button type="button" id="btn-reject-action" class="btn btn-danger btn-sm">Reject Action</button>
-              <button type="button" id="btn-execute-proposal" class="btn btn-primary btn-sm" disabled>Execute Proposal</button>
             </div>
-            <div id="workflow-proposal-status" style="margin-top: 8px; font-size: 12px;"></div>
           </div>
         </div>
 

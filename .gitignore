@@ -1,7 +1,6 @@
-# Byte-compiled / optimized / DLL files
+# Python Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
-*.pyo
 *$py.class
 *.pyc
 *.so
@@ -34,18 +33,7 @@ MANIFEST
 pip-log.txt
 pip-delete-this-directory.txt
 
-# Virtual Environments
-.venv/
-venv/
-ENV/
-env/
-env.bak/
-venv.bak/
-.env
-.env.*
-.env.local
-
-# Unit test, coverage & type checking
+# Unit test / coverage reports
 htmlcov/
 .tox/
 .nox/
@@ -62,6 +50,17 @@ cover/
 .mypy_cache/
 .ruff_cache/
 .pyrefly/
+
+# Virtual Environments
+.venv/
+venv/
+ENV/
+env/
+.env
+.env.*
+.env.local
+env.bak/
+venv.bak/
 
 # Audio / Media Recordings (PR requirement: no secrets/recordings/personal data)
 *.wav
@@ -87,18 +86,21 @@ screenshots/
 credentials.json
 
 # IDE & OS files
-.idea/
 .vscode/
+.idea/
 *.swp
 *.swo
 *~
 .DS_Store
 Thumbs.db
 
-# Generated runtime workflow state
-data/workflow_state.json
-data/checkpoints/
-data/proposals/
-data/idempotency/
-data/sessions/
-data/*.tmp.*
+# Frontend (Node / React / Vite)
+node_modules/
+.pnp
+.pnp.js
+.vite/
+dist-ssr/
+*.local
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*

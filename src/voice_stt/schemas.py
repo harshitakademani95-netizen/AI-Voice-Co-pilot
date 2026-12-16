@@ -6,7 +6,7 @@ data contracts across the platform:
 - `TranscriptEvent`: Streaming event emitted by STT transcribers/adapters.
 - `WordTiming`: Word-level alignment and confidence score.
 - `STTErrorDetail`: Structured error model conforming to API Specifications & Interface Contracts (doc 04), Section 5 standard error format.
-- `AudioChunk`: Structured audio slice contract for streaming input.
+- `AudioChunk`: Reused from shared audio schema (src.schemas.audio).
 
 Time Measurement Conventions:
 - Audio Time: `start_time` and `end_time` in `TranscriptSegment` and `WordTiming`
@@ -30,6 +30,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -389,8 +390,11 @@ class TranscriptEvent(BaseModel):
         return self
 
 
-# Canonical AudioChunk definition lives in src/schemas/audio.py
+# ---------------------------------------------------------------------------
+# Reused canonical AudioChunk schema from src/schemas/audio.py (Workstream W1)
+# ---------------------------------------------------------------------------
+
 try:
-    from src.schemas.audio import AudioChunk
+    from src.schemas.audio import AudioChunk, AudioError, AudioFormat
 except ImportError:
-    from schemas.audio import AudioChunk
+    from schemas.audio import AudioChunk, AudioError, AudioFormat
