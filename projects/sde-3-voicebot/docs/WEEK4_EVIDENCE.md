@@ -53,9 +53,18 @@ Running `PYTHONPATH=.:src:packages python -m pytest -q --timeout 60` from `proje
    - Command: 25 consecutive iterations each of `test_sse_replay_to_live_transition_multiple_reconnects_and_isolation` and `test_sse_reconnect_replay_followed_by_live_events` with `PYTHONPATH=.:src:packages`
    - Result: `25x2 iterations PASSED cleanly` (0 failures)
 
-### C. Complete Test Suite (Instructor Command)
-- Command (from `projects/sde-3-voicebot`): `PYTHONPATH=.:src:packages python -m pytest -q --timeout 60`
-- Result: `660 passed, 1 warning in 17.09s` (`collected 660 items`, `0` failed, `0` skipped; single `StarletteDeprecationWarning` from `starlette.testclient` / `httpx`)
+### C. Complete Test Suite (Instructor Command — Post-Merge Combined Verification, 2026-12-16)
+After merging upstream `origin/team/sde-3-voicebot` (`1bb1d2d`) into `feature/week4-backend-clean` and resolving the 3 log-redaction / middleware / app-startup merge conflicts (`src/app.py`, `src/core/middleware.py`, `src/core/security.py`):
+- **Targeted Reconnect, Comprehensive Coverage, Log Redaction & Hygiene Suite:**
+  - Command: `PYTHONPATH=.:src:packages python -m pytest tests/test_reconnect_week4.py tests/test_week4_comprehensive_coverage.py tests/test_log_redaction.py tests/test_log_hygiene_week4.py tests/test_malformed_week4.py tests/test_server_api_validation.py tests/test_http_security.py -q --timeout 60`
+  - Result: `97 passed, 1 warning in 2.58s`
+- **Complete Combined Test Suite (Instructor Command, Run #1):**
+  - Command (from `projects/sde-3-voicebot`): `PYTHONPATH=.:src:packages python -m pytest -q --timeout 60`
+  - Result: `996 passed, 1 warning in 12.30s` (`collected 996 items`, `0` failed, `0` skipped)
+- **Complete Combined Test Suite (Instructor Command, Run #2):**
+  - Command (from `projects/sde-3-voicebot`): `PYTHONPATH=.:src:packages python -m pytest -q --timeout 60`
+  - Result: `996 passed, 1 warning in 11.74s` (`collected 996 items`, `0` failed, `0` skipped)
+- **Pre-merge `feature/week4-backend-clean` (`72bedaf`) baseline:** `660 passed, 1 warning in 17.09s` (`collected 660 items`, `0` failed, `0` skipped; single `StarletteDeprecationWarning` from `starlette.testclient` / `httpx`)
 
 ### D. 12-Gate Release Verification Script (`scripts/verify_week4.ps1`, Duration `3m3s`, Exit Code `0`)
 All **12 Verification Gates** printed `PASS`:

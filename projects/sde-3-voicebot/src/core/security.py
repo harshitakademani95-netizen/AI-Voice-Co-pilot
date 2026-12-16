@@ -1,18 +1,20 @@
-"""Security, Local Authorization Boundary, and Rate Limiting utilities."""
+"""Security, sensitive data sanitization/redaction, local authorization, and rate limiting utilities."""
+from __future__ import annotations
+
 from datetime import datetime, timezone
+import json
 import logging
 import os
 import re
 import threading
 import time
+import traceback
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fastapi import Request
 
 from src.config import settings
 from src.core.errors import RateLimitExceededError, UnauthorizedError
-
-import json
 logger = logging.getLogger("backend.security")
 
 # Sensitive key names to redact (including credentials, audio, transcript, screen payloads)
@@ -21,14 +23,49 @@ SENSITIVE_KEY_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+# Standardized regex patterns for text redaction
+EMAIL_PATTERN = re.compile(
+    r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+)
+
+PHONE_PATTERN = re.compile(
+    r"(?:(?:\+\d{1,3}[-.\s]?(?:\(\s*\d{2,4}\s*\)[-.\s]?|\d{2,4}[-.\s]?)?\d{3,4}[-.\s]?\d{3,4}\b)|(?:\(\s*\d{3}\s*\)[-.\s]?|\b\d{3}[-.\s])\d{3}[-.\s]?\d{4}\b)"
+)
+
+PRIVATE_KEY_PATTERN = re.compile(
+    r"-----BEGIN (?:[A-Z ]+)?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z ]+)?PRIVATE KEY-----",
+    re.IGNORECASE,
+)
+
+JWT_PATTERN = re.compile(
+    r"\beyJ[A-Za-z0-9-_]+\.eyJ[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\b"
+)
+
+BEARER_PATTERN = re.compile(
+    r"Bearer\s+[A-Za-z0-9\-._~+/]+=*",
+    re.IGNORECASE,
+)
+
+OPENAI_KEY_PATTERN = re.compile(
+    r"\bsk-[A-Za-z0-9\-_]{20,}",
+    re.IGNORECASE,
+)
+
+ASSIGNMENT_PATTERN = re.compile(
+    r"\b((?:password|secret|api_key|deepgram_api_key|openai_api_key|anthropic_api_key|backend_api_key|access_token|refresh_token|auth_token|client_secret|token|credential)\s*[:=]\s*)(?!(?:Bearer|Basic)\s|sk-|\[REDACTED)(?:\"[^\"]*\"|'[^']*'|[^\s,;'\"\\}]+)",
+    re.IGNORECASE,
+)
+
 # Sensitive string patterns (credentials, authorization headers, tokens, and data payloads)
-SENSITIVE_STRING_PATTERNS = [
-    (re.compile(r"Bearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), "Bearer [REDACTED]"),
+SENSITIVE_STRING_PATTERNS: List[Tuple[re.Pattern[str], str]] = [
+    (PRIVATE_KEY_PATTERN, "[REDACTED_SECRET]"),
+    (BEARER_PATTERN, "Bearer [REDACTED]"),
     (re.compile(r"Basic\s+[A-Za-z0-9+/=]{8,}", re.IGNORECASE), "Basic [REDACTED]"),
-    (re.compile(r"sk-[A-Za-z0-9\-_]{20,}", re.IGNORECASE), "sk-[REDACTED]"),
-    (re.compile(r"(Authorization\s*[:=]\s*['\"]?)(?:Bearer\s+)?[^\s,'\"\\}]+(['\"]?)", re.IGNORECASE), r"\1[REDACTED]\2"),
-    (re.compile(r"(X-API-Key\s*[:=]\s*['\"]?)[^\s,'\"\\}]+(['\"]?)", re.IGNORECASE), r"\1[REDACTED]\2"),
-    (re.compile(r"(\"?(?:api_key|access_token|refresh_token|deepgram_api_key|openai_api_key|anthropic_api_key|backend_api_key|key|secret|password|token|credential|auth)\"?\s*[:=]\s*['\"]?)[^\s,'\"\\}]+(['\"]?)", re.IGNORECASE), r"\1[REDACTED]\2"),
+    (JWT_PATTERN, "[REDACTED_SECRET]"),
+    (OPENAI_KEY_PATTERN, "sk-[REDACTED]"),
+    (re.compile(r"(Authorization\s*[:=]\s*['\"]?)(?!(?:Bearer|Basic)\s|\[REDACTED)[^\s,'\"\\}]+(['\"]?)", re.IGNORECASE), r"\1[REDACTED]\2"),
+    (re.compile(r"(X-API-Key\s*[:=]\s*['\"]?)(?!sk-|\[REDACTED)[^\s,'\"\\}]+(['\"]?)", re.IGNORECASE), r"\1[REDACTED]\2"),
+    (ASSIGNMENT_PATTERN, r"\1[REDACTED]"),
     (re.compile(r"data:(?:audio|image|video)/[^;]+;base64,[A-Za-z0-9+/=]{10,}", re.IGNORECASE), "data:[REDACTED_PAYLOAD]"),
     (re.compile(r"(\"?(?:audio|screen|screenshot|transcript)[a-zA-Z0-9_]*\"?\s*[:=]\s*['\"])[^\n'\"\\]+(['\"])", re.IGNORECASE), r"\1[REDACTED]\2"),
 ]
@@ -48,6 +85,22 @@ def _redact_embedded_json(text: str) -> str:
         except Exception:
             pass
     return text
+
+
+def redact_sensitive_text(text: Optional[str]) -> str:
+    """
+    Deterministically redacts sensitive PII, credentials, tokens, and secrets from text.
+    Preserves ordinary non-sensitive technical information and code syntax.
+    """
+    if not text:
+        return ""
+
+    result = _redact_embedded_json(text)
+    for pattern, replacement in SENSITIVE_STRING_PATTERNS:
+        result = pattern.sub(replacement, result)
+    result = EMAIL_PATTERN.sub("[REDACTED_EMAIL]", result)
+    result = PHONE_PATTERN.sub("[REDACTED_PHONE]", result)
+    return result
 
 
 def redact_sensitive_data(data: Any) -> Any:
@@ -88,9 +141,95 @@ def redact_sensitive_data(data: Any) -> Any:
         result = _redact_embedded_json(data)
         for pattern, replacement in SENSITIVE_STRING_PATTERNS:
             result = pattern.sub(replacement, result)
+        result = EMAIL_PATTERN.sub("[REDACTED_EMAIL]", result)
+        result = PHONE_PATTERN.sub("[REDACTED_PHONE]", result)
         return result
 
     return data
+
+
+# ============================================================================
+# LOG REDACTION FILTER
+# ============================================================================
+
+
+def _redact_log_arg(value: Any) -> Any:
+    """Recursively redact sensitive strings or dict fields inside log record args."""
+    if isinstance(value, str):
+        return redact_sensitive_text(value)
+    if isinstance(value, dict):
+        return redact_sensitive_data(value)
+    if isinstance(value, tuple):
+        return tuple(_redact_log_arg(item) for item in value)
+    if isinstance(value, list):
+        return [_redact_log_arg(item) for item in value]
+    return value
+
+
+class RedactingLogFilter(logging.Filter):
+    """
+    Logging filter that redacts PII, tokens, keys, and credentials from
+    log messages, formatting args, and formatted exception/traceback text.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            formatted_msg = record.getMessage()
+            record.msg = redact_sensitive_text(formatted_msg)
+            record.args = None
+        except Exception:
+            if isinstance(record.msg, str):
+                record.msg = redact_sensitive_text(record.msg)
+            if record.args is not None:
+                record.args = _redact_log_arg(record.args)
+
+        if record.exc_text:
+            record.exc_text = redact_sensitive_text(record.exc_text)
+        if record.exc_info and any(record.exc_info):
+            try:
+                raw_exc = "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
+                record.exc_text = redact_sensitive_text(raw_exc)
+            except Exception:
+                exc_type = record.exc_info[0].__name__ if record.exc_info[0] else "Exception"
+                record.exc_text = f"{exc_type}: [REDACTED_EXCEPTION]"
+            record.exc_info = None
+
+        return True
+
+
+def _attach_filter_to_logger_and_handlers(
+    log: logging.Logger,
+    filt: Optional[RedactingLogFilter] = None,
+) -> RedactingLogFilter:
+    """Attach RedactingLogFilter idempotently to a single logger and all its handlers."""
+    chosen = filt
+    for existing in log.filters:
+        if isinstance(existing, RedactingLogFilter):
+            chosen = existing
+            break
+    if chosen is None:
+        chosen = RedactingLogFilter()
+    if not any(isinstance(f, RedactingLogFilter) for f in log.filters):
+        log.addFilter(chosen)
+
+    for handler in log.handlers:
+        if not any(isinstance(f, RedactingLogFilter) for f in handler.filters):
+            handler.addFilter(chosen)
+    return chosen
+
+
+def install_redacting_log_filter(target_logger: Optional[logging.Logger] = None) -> RedactingLogFilter:
+    """
+    Idempotently attach RedactingLogFilter to the target logger and every handler on it.
+    When target_logger is None, attaches to both the root logger (and its handlers) and
+    'backend.middleware' (and its handlers) so propagated child logger records are redacted.
+    """
+    if target_logger is not None:
+        return _attach_filter_to_logger_and_handlers(target_logger)
+
+    root_filt = _attach_filter_to_logger_and_handlers(logging.getLogger())
+    _attach_filter_to_logger_and_handlers(logging.getLogger("backend.middleware"), filt=root_filt)
+    return root_filt
 
 
 # ============================================================================

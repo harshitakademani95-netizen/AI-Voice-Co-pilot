@@ -30,6 +30,7 @@ from src.core.middleware import (
     http_exception_handler,
     validation_exception_handler,
 )
+from src.core.security import install_redacting_log_filter
 from src.routes.approvals import router as approvals_router
 from src.routes.gateways import router as gateways_router
 from src.routes.health import router as health_router
@@ -41,6 +42,7 @@ def create_app() -> FastAPI:
     """Builds and configures the FastAPI application instance."""
     # Configure structured logging
     configure_logging()
+    install_redacting_log_filter()
 
     # Validate startup configuration (fail fast)
     validate_configuration(settings)

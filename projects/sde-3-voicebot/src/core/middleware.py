@@ -15,10 +15,18 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from src.config import settings
 from src.core.errors import AppError, UnauthorizedError
-from src.core.security import rate_limiter, redact_sensitive_data, validate_local_authorization
+from src.core.security import (
+    install_redacting_log_filter,
+    rate_limiter,
+    redact_sensitive_data,
+    redact_sensitive_text,
+    validate_local_authorization,
+)
 from src.models.error import ErrorPayload, ErrorResponse
 
-logger = logging.getLogger("backend.structured")
+logger = logging.getLogger("backend.middleware")
+install_redacting_log_filter(logger)
+structured_logger = logging.getLogger("backend.structured")
 
 HEADER_REQUEST_ID = "X-Request-ID"
 HEADER_CORRELATION_ID = "X-Correlation-ID"
@@ -226,7 +234,7 @@ class RequestCorrelationMiddleware:
                 "request_id": request_id,
                 "correlation_id": correlation_id,
             }
-            logger.info(json.dumps(log_payload))
+            structured_logger.info(json.dumps(log_payload))
 
 
 class PayloadSizeLimitMiddleware:
@@ -490,10 +498,11 @@ def handle_unhandled_exception(request: Request, exc: Exception) -> JSONResponse
     request_id = getattr(request.state, "request_id", f"req-{uuid.uuid4().hex[:12]}")
     correlation_id = getattr(request.state, "correlation_id", f"corr-{uuid.uuid4().hex[:12]}")
 
-    safe_exc = redact_sensitive_data(str(exc))
+    safe_exc_msg = redact_sensitive_text(str(exc))
     logger.error(
-        f"Unhandled server exception [req_id={request_id}, corr_id={correlation_id}]: {safe_exc}",
-        exc_info=False,
+        f"Unhandled server exception [req_id={request_id}, corr_id={correlation_id}] "
+        f"({type(exc).__name__}): {safe_exc_msg}",
+        exc_info=True,
     )
 
     return create_error_response(
