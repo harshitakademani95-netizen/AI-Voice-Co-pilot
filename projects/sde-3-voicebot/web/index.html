@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AI Voice Co-Pilot | Context & Reasoning Layer (W3)</title>
-  <meta name="description" content="Localhost interactive dashboard and reasoning engine for AI Voice Co-Pilot Workstream W3.">
+  <title>AI Voice Co-Pilot | Week 4 Hardened Backend &amp; Reasoning Console</title>
+  <meta name="description" content="Localhost interactive dashboard and reasoning engine for AI Voice Co-Pilot Week 4 Integrated Backend (W3-W5).">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -21,7 +21,7 @@
         </div>
         <div class="brand-text">
           <h1>AI Voice Co-Pilot</h1>
-          <span class="badge-tag">Workstream W3 • Context & Reasoning Layer</span>
+          <span class="badge-tag">Week 4 Hardened Backend • W3–W5 Full Integration</span>
         </div>
       </div>
 
@@ -30,13 +30,13 @@
           <span class="status-dot"></span>
           <span>Screen Capture: <strong>Disabled by Default</strong></span>
         </div>
-        <div class="status-pill status-mock">
-          <span class="status-dot green"></span>
-          <span>Mock Reasoning: <strong>Deterministic (Offline)</strong></span>
+        <div class="status-pill status-mock" id="reasoning-status-pill">
+          <span class="status-dot green" id="reasoning-status-dot"></span>
+          <span id="reasoning-status-label">Reasoning Engine: <strong>Real Execution (Active)</strong></span>
         </div>
-        <button id="btn-run-tests" class="btn btn-secondary btn-sm" title="Run automated unit test suite (54 tests)" aria-label="Run automated unit test suite (54 tests)">
+        <button id="btn-run-tests" class="btn btn-secondary btn-sm" title="Run automated unit & integration test suite" aria-label="Run automated unit and integration test suite">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg>
-          Run Tests (54/54)
+          Run Automated Tests
         </button>
       </div>
     </header>
@@ -114,13 +114,17 @@
           <div class="input-wrapper">
             <textarea id="user-query-input" rows="3" class="text-area-input" placeholder="Enter query..." aria-label="User query input">Why is this application failing?</textarea>
             <div class="input-actions">
-              <button type="button" id="btn-mic-simulate" class="btn-mic" title="Simulate Voice Input" aria-label="Simulate Voice Input">
+              <button type="button" id="btn-mic-simulate" class="btn-mic" title="Audio Ingest & STT Transcription" aria-label="Audio Ingest & STT Transcription">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-                <span>Voice Pulse</span>
+                <span>Voice STT Ingest</span>
               </button>
               <button type="button" id="btn-dispatch" class="btn btn-primary" aria-label="Execute Reasoning">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
                 Execute Reasoning
+              </button>
+              <button type="button" id="btn-pipeline" class="btn btn-secondary" title="Run Full End-to-End Pipeline (Audio -> STT -> Dispatcher -> Reasoning -> Execution)" aria-label="Run Full Pipeline">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                Full Pipeline
               </button>
             </div>
           </div>
@@ -220,19 +224,19 @@
         <div class="modal-body">
           <div class="test-stats-row">
             <div class="test-stat-card">
-              <span class="stat-number" id="test-total-count">54</span>
+              <span class="stat-number" id="test-total-count">--</span>
               <span class="stat-label">Total Tests</span>
             </div>
             <div class="test-stat-card success">
-              <span class="stat-number" id="test-pass-count">54</span>
+              <span class="stat-number" id="test-pass-count">--</span>
               <span class="stat-label">Passed</span>
             </div>
             <div class="test-stat-card danger">
-              <span class="stat-number" id="test-fail-count">0</span>
+              <span class="stat-number" id="test-fail-count">--</span>
               <span class="stat-label">Failures</span>
             </div>
             <div class="test-stat-card info">
-              <span class="stat-number" id="test-duration">0.013s</span>
+              <span class="stat-number" id="test-duration">--</span>
               <span class="stat-label">Duration</span>
             </div>
           </div>
@@ -255,7 +259,7 @@
 
     <!-- Footer -->
     <footer class="app-footer">
-      <span>AI Voice Co-Pilot • Team SDE 3 • Workstream W3 (Context & Reasoning)</span>
+      <span>AI Voice Co-Pilot • Team SDE 3 • Week 4 Hardened Backend &amp; Reasoning Integration</span>
       <span class="footer-links">
         <a href="http://localhost:8000" target="_blank">http://localhost:8000</a>
       </span>

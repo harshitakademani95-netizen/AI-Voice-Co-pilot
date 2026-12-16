@@ -1,10 +1,22 @@
 """Pytest fixtures for AI Voice Co-Pilot: STT pipeline and Backend tests."""
+from pathlib import Path
+import sys
+
+_project_dir = Path(__file__).resolve().parent.parent
+_src_dir = _project_dir / "src"
+if str(_src_dir) not in sys.path:
+    sys.path.insert(0, str(_src_dir))
+if str(_project_dir) not in sys.path:
+    sys.path.insert(0, str(_project_dir))
 
 from typing import List
 import pytest
 from starlette.testclient import TestClient
 
 from src.app import create_app
+from src.core.idempotency import idempotency_manager
+from src.core.security import rate_limiter
+from src.repositories.approval_repository import approval_repository
 from src.repositories.session_repository import session_repository
 
 try:
@@ -25,11 +37,57 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
+def short_stream_timeout(request, monkeypatch):
+    """Sets short STREAM_TIMEOUT_SECONDS for streaming tests so idle streams close promptly."""
+    fspath = getattr(request.node, "fspath", None)
+    test_path = str(fspath) if fspath else ""
+    if any(tag in test_path for tag in ("week2", "week4", "sessions", "reconnect", "concurrency", "malformed")):
+        monkeypatch.setenv("STREAM_TIMEOUT_SECONDS", "1")
+
+
+@pytest.fixture(autouse=True)
+def bounded_test_watchdog(request):
+    """Provides a lightweight 10-second duration check when pytest-timeout is not installed locally."""
+    import time
+
+    marker = request.node.get_closest_marker("timeout")
+    limit_sec = float(marker.args[0]) if marker and marker.args else 10.0
+    started = time.monotonic()
+    yield
+    elapsed = time.monotonic() - started
+    try:
+        import pytest_timeout  # noqa: F401
+    except ImportError:
+        if elapsed > limit_sec:
+            pytest.fail(f"Test '{request.node.nodeid}' exceeded {limit_sec}s timeout bound ({elapsed:.2f}s).")
+
+
+@pytest.fixture(autouse=True)
 def clean_repository():
-    """Ensures a clean in-memory session repository before each test."""
+    """Ensures clean in-memory repositories, idempotency, rate limiters and gateway singletons before each test."""
     session_repository.clear()
+    idempotency_manager.clear()
+    approval_repository.clear()
+    rate_limiter.reset()
+    try:
+        from src.gateways import service as gw_service_mod
+        from src.gateways import workflow_gateway as wf_gw_mod
+        gw_service_mod._gateway_service_instance = None
+        wf_gw_mod._workflow_gateway_instance = None
+    except ImportError:
+        pass
     yield
     session_repository.clear()
+    idempotency_manager.clear()
+    approval_repository.clear()
+    rate_limiter.reset()
+    try:
+        from src.gateways import service as gw_service_mod
+        from src.gateways import workflow_gateway as wf_gw_mod
+        gw_service_mod._gateway_service_instance = None
+        wf_gw_mod._workflow_gateway_instance = None
+    except ImportError:
+        pass
 
 
 @pytest.fixture
