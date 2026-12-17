@@ -53,6 +53,42 @@ Running `PYTHONPATH=.:src:packages python -m pytest -q --timeout 60` from `proje
    - Command: 25 consecutive iterations each of `test_sse_replay_to_live_transition_multiple_reconnects_and_isolation` and `test_sse_reconnect_replay_followed_by_live_events` with `PYTHONPATH=.:src:packages`
    - Result: `25x2 iterations PASSED cleanly` (0 failures)
 
+## Full-suite test evidence (16 Dec 2026)
+
+### Root Cause
+1. Four `BaseHTTPMiddleware` wrappers in `src/core/middleware.py` (`RateLimitMiddleware`, `LocalAuthorizationMiddleware`, `RequestCorrelationMiddleware`, `PayloadSizeLimitMiddleware`) wrapped `StreamingResponse` `receive`/`send` channels and could emit premature `http.disconnect` right after replay frames under Starlette `TestClient`.
+2. In `src/routes/sessions.py`, `sse_event_generator()` only performed `asyncio.TimeoutError` catch-up from `session.events` for terminal states rather than also catching up unseen events on active sessions (`sequence_number > last_sent_seq`, `event_id not in sent_event_ids`).
+3. Merging `origin/team/sde-3-voicebot` (`1bb1d2d`) introduced `RedactingLogFilter` (`backend.middleware`) in `src/core/security.py` / `src/core/middleware.py` / `src/app.py`, which needed unification with `backend.structured` JSON logging, local auth, rate limiting, and hyphenated `sk-` / assignment redaction patterns.
+
+### Files Changed
+- `projects/sde-3-voicebot/src/core/middleware.py`
+- `projects/sde-3-voicebot/src/routes/sessions.py`
+- `projects/sde-3-voicebot/src/core/security.py`
+- `projects/sde-3-voicebot/src/app.py`
+- `projects/sde-3-voicebot/docs/WEEK4_EVIDENCE.md`
+- `projects/sde-3-voicebot/docs/PR22_DESCRIPTION.md`
+
+### 20-Run Targeted Loop & Reversed-Order Verification (on `5a00942` == `3e3872a`)
+- Command: `for ($i=1; $i -le 20; $i++) { python -m pytest tests/test_reconnect_week4.py::test_sse_replay_to_live_transition_multiple_reconnects_and_isolation tests/test_week4_comprehensive_coverage.py::test_sse_reconnect_replay_followed_by_live_events -q --timeout 60 }`
+- Result: `ALL 20 ITERATIONS PASSED` (`2 passed, 1 warning` per iteration, 0 failures)
+- Reversed file-order full suite (`Get-ChildItem tests/test_*.py | Sort-Object Name -Descending`):
+```text
+======================= 996 passed, 1 warning in 12.11s =======================
+```
+
+### Post-Merge Verification on `team/sde-3-voicebot` (`3e3872a` Merge of PR #22)
+- Date: `2026-12-16` / `2026-12-17`
+- Branch / Commit: `team/sde-3-voicebot` at `3e3872acf905ac5e58552be9e7b00502294be8b2` (PR #22 head `5a009426d69b5e3bdefb83a2c0182277015175c0`)
+- Command (from `projects/sde-3-voicebot`): `PYTHONPATH=.:src:packages python -m pytest -q --timeout 60`
+```text
+=== RUN 1 ===
+======================= 996 passed, 1 warning in 15.75s =======================
+=== RUN 2 ===
+======================= 996 passed, 1 warning in 15.23s =======================
+=== RUN 3 ===
+======================= 996 passed, 1 warning in 15.32s =======================
+```
+
 ### C. Complete Test Suite (Instructor Command — Post-Merge Combined Verification, 2026-12-16)
 After merging upstream `origin/team/sde-3-voicebot` (`1bb1d2d`) into `feature/week4-backend-clean` and resolving the 3 log-redaction / middleware / app-startup merge conflicts (`src/app.py`, `src/core/middleware.py`, `src/core/security.py`):
 - **Targeted Reconnect, Comprehensive Coverage, Log Redaction & Hygiene Suite:**
