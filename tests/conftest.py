@@ -1,40 +1,11 @@
 """Pytest fixtures for AI Voice Co-Pilot: STT pipeline and Backend tests."""
 
-import os
 from typing import List
 import pytest
 from starlette.testclient import TestClient
 
 from src.app import create_app
 from src.repositories.session_repository import session_repository
-
-# Isolated test-only credentials injected before test modules import server/auth.
-_TEST_AUTH_DEFAULTS = {
-    "W4_REVIEWER_PASSWORD": "local-reviewer-pass",
-    "W4_ADMIN_PASSWORD": "local-admin-pass",
-    "W4_VIEWER_PASSWORD": "local-viewer-pass",
-}
-for _k, _v in _TEST_AUTH_DEFAULTS.items():
-    os.environ.setdefault(_k, _v)
-
-
-@pytest.fixture(scope="session", autouse=True)
-def configure_test_auth_credentials():
-    """
-    Inject isolated test-only credentials into os.environ for pytest runs so
-    production code (src/core/auth.py, server.py) never carries hardcoded passwords.
-    """
-    previous = {k: os.environ.get(k) for k in _TEST_AUTH_DEFAULTS}
-    for k, v in _TEST_AUTH_DEFAULTS.items():
-        os.environ.setdefault(k, v)
-    try:
-        yield
-    finally:
-        for k, orig in previous.items():
-            if orig is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = orig
 
 try:
     from voice_stt.schemas import (
@@ -87,13 +58,10 @@ def sample_audio_chunks(sample_audio_bytes: bytes) -> List["AudioChunk"]:
     for i in range(5):
         chunks.append(
             AudioChunk(
-                chunk_id=f"chunk-{i:03d}",
-                data=sample_audio_bytes,
-                sequence_number=i,
+                sequence_id=i,
                 timestamp=i * 0.1,
-                duration_ms=100.0,
-                sample_rate=16000,
-                is_last=(i == 4),
+                data=sample_audio_bytes,
+                metadata={"chunk_id": f"chunk-{i:03d}", "duration_ms": 100.0, "is_last": (i == 4)},
             )
         )
     return chunks

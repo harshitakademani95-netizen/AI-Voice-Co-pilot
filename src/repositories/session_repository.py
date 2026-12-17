@@ -6,7 +6,7 @@ import uuid
 
 from src.core.errors import (
     AppError,
-    InvalidSessionTransitionError,
+    InvalidStateTransitionError,
     SessionNotFoundError,
     SessionValidationError,
 )
@@ -131,7 +131,7 @@ class InMemorySessionRepository:
 
             # Reject transition to same state or not in allowed set
             if to_state == current_state:
-                raise InvalidSessionTransitionError(
+                raise InvalidStateTransitionError(
                     current_state=current_state.value,
                     target_state=to_state.value,
                     reason=f"Session is already in state '{current_state.value}'.",
@@ -150,7 +150,7 @@ class InMemorySessionRepository:
                     )
                 if reason:
                     extra_reason += f" Provided reason: {reason}"
-                raise InvalidSessionTransitionError(
+                raise InvalidStateTransitionError(
                     current_state=current_state.value,
                     target_state=to_state.value,
                     reason=extra_reason,
@@ -190,7 +190,7 @@ class InMemorySessionRepository:
             
             # Sessions in terminal failure or expiration cannot record new operational events
             if session.state in (SessionState.FAILED, SessionState.EXPIRED):
-                raise InvalidSessionTransitionError(
+                raise InvalidStateTransitionError(
                     current_state=session.state.value,
                     target_state="event_dispatch",
                     reason=f"Cannot record events for session in terminal '{session.state.value}' state.",

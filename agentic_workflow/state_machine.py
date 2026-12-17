@@ -34,7 +34,7 @@ from agentic_workflow.schemas import WorkflowState
 
 
 class InvalidStateTransitionError(Exception):
-    """Raised when an illegal transition between W4 workflow states is requested (distinct from W5 session errors)."""
+    """Raised when an illegal transition between workflow states is requested."""
 
     def __init__(self, from_state: WorkflowState, to_state: WorkflowState, reason: str = ""):
         message = f"Illegal state transition from '{from_state.value}' to '{to_state.value}'."
