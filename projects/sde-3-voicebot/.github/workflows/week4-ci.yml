@@ -1,0 +1,45 @@
+name: Week 4 Backend CI Verification
+
+on:
+  push:
+    branches:
+      - team/sde-3-voicebot
+      - feature/*
+  pull_request:
+    branches:
+      - team/sde-3-voicebot
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+
+    defaults:
+      run:
+        working-directory: projects/sde-3-voicebot
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install runtime and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run complete Week 1-4 test suite with timeout enforcement
+        env:
+          MOCK_MODE: "true"
+          STT_PROVIDER: "mock"
+          ENVIRONMENT: "testing"
+        run: |
+          python -m pytest tests -v --strict-markers --timeout=10 --timeout-method=thread
+

@@ -1,0 +1,36 @@
+{
+  "schema_version": "1.0",
+  "fixture_id": "replay-01-successful-multistep",
+  "description": "Successful 2-step workflow (task check followed by approved report generation).",
+  "scenario": "approve_and_execute",
+  "granted_scopes": ["task:read", "report:write"],
+  "workflow_id": "wf-replay-01",
+  "run_id": "run-replay-01",
+  "steps": [
+    {
+      "step_id": "s1",
+      "name": "Check Audit Task",
+      "tool_name": "mock_task_checker",
+      "inputs": {"task_id": "task-audit-101"},
+      "dependencies": [],
+      "is_consequential": false
+    },
+    {
+      "step_id": "s2",
+      "name": "Generate Audit Report",
+      "tool_name": "mock_report_generator",
+      "inputs": {"title": "Replay Audit Report"},
+      "dependencies": ["s1"],
+      "is_consequential": true
+    }
+  ],
+  "deterministic_responses": {
+    "s1": {"status": "success", "task_id": "task-audit-101", "task_status": "completed", "simulated": true},
+    "s2": {"status": "success", "report_id": "rep-replay-01", "title": "Replay Audit Report", "simulated": true}
+  },
+  "expected": {
+    "final_state": "succeeded",
+    "step_statuses": {"s1": "completed", "s2": "completed"},
+    "approval_status": "approved"
+  }
+}
