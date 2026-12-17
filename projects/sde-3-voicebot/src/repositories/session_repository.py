@@ -10,7 +10,7 @@ import uuid
 from src.config import settings
 from src.core.errors import (
     AppError,
-    InvalidStateTransitionError,
+    InvalidSessionTransitionError,
     SessionNotFoundError,
     SessionValidationError,
 )
@@ -208,7 +208,7 @@ class InMemorySessionRepository:
 
             # Reject transition to same state
             if to_state == current_state:
-                raise InvalidStateTransitionError(
+                raise InvalidSessionTransitionError(
                     current_state=current_state.value,
                     target_state=to_state.value,
                     reason=f"Session is already in state '{current_state.value}'.",
@@ -227,7 +227,7 @@ class InMemorySessionRepository:
                     )
                 if reason:
                     extra_reason += f" Provided reason: {reason}"
-                raise InvalidStateTransitionError(
+                raise InvalidSessionTransitionError(
                     current_state=current_state.value,
                     target_state=to_state.value,
                     reason=extra_reason,
@@ -340,7 +340,7 @@ class InMemorySessionRepository:
                     return existing.model_copy(deep=True)
 
             if session.state in self.TERMINAL_STATES:
-                raise InvalidStateTransitionError(
+                raise InvalidSessionTransitionError(
                     current_state=session.state.value,
                     target_state="event_dispatch",
                     reason=f"Cannot record events for session in terminal '{session.state.value}' state.",

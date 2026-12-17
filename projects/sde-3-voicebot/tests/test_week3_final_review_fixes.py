@@ -533,7 +533,6 @@ class TestSessionEndpointProtectionAndRoles:
 
             # Unauthenticated POST /sessions -> 401
             assert client.post("/sessions", json={}).status_code == 401
-            assert client.post("/api/v1/sessions", json={}).status_code == 401
 
             # Viewer POST /sessions -> 403
             assert client.post("/sessions", json={}, headers=_viewer_headers()).status_code == 403

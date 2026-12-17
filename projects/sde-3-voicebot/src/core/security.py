@@ -276,6 +276,9 @@ def validate_local_authorization(request: Request) -> bool:
             token = clean_auth[7:].strip()
             if token and token in (expected_key, DEFAULT_LOCAL_KEY):
                 return True
+        from src.core.auth import verify_authorization_header
+        if verify_authorization_header(clean_auth) is not None:
+            return True
         raise UnauthorizedError(
             message="Invalid or malformed Authorization header provided for local authorization boundary.",
             details={"header": "Authorization"},

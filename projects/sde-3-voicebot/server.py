@@ -210,14 +210,24 @@ VALID_CONTRACT_RISK_LEVELS = {"A", "B", "C", "D"}
 # Generate a per-session random token for CSRF protection
 SESSION_TOKEN = secrets.token_hex(16)
 
-# Local authentication store for dashboard reviewer login
-LOCAL_AUTH_USERS: Dict[str, Dict[str, str]] = {
+def _get_env_password(env_var: Optional[str]) -> Optional[str]:
+    """Read credential strictly from environment; returns None (fail closed) if unset."""
+    if not env_var:
+        return None
+    value = os.environ.get(env_var)
+    return value if value else None
+
+
+# Local authentication store (credentials must be configured via environment variables)
+LOCAL_AUTH_USERS: Dict[str, Dict[str, Optional[str]]] = {
     "reviewer": {
-        "password": os.environ.get("W4_REVIEWER_PASSWORD", "local-reviewer-pass"),
+        "password": _get_env_password("W4_REVIEWER_PASSWORD"),
+        "password_env": "W4_REVIEWER_PASSWORD",
         "identity": "Suhani A (local-reviewer)",
     },
     "admin": {
-        "password": os.environ.get("W4_ADMIN_PASSWORD", "local-admin-pass"),
+        "password": _get_env_password("W4_ADMIN_PASSWORD"),
+        "password_env": "W4_ADMIN_PASSWORD",
         "identity": "Admin (local-operator)",
     },
 }
@@ -380,7 +390,8 @@ def authenticate_request(headers: Any) -> Optional[str]:
         except Exception:
             return None
         user_rec = LOCAL_AUTH_USERS.get(username)
-        if user_rec and hmac.compare_digest(password, user_rec["password"]):
+        expected_pw = _get_env_password(user_rec.get("password_env")) if user_rec else None
+        if user_rec and expected_pw is not None and hmac.compare_digest(password, expected_pw):
             return user_rec["identity"]
         return None
 
@@ -1440,7 +1451,8 @@ class WorkflowHTTPHandler(BaseHTTPRequestHandler):
             username = str(data.get("username", "")).strip()
             password = str(data.get("password", ""))
             user_rec = LOCAL_AUTH_USERS.get(username)
-            if not user_rec or not hmac.compare_digest(password, user_rec["password"]):
+            expected_pw = _get_env_password(user_rec.get("password_env")) if user_rec else None
+            if not user_rec or expected_pw is None or not hmac.compare_digest(password, expected_pw):
                 self._send_json(401, {"error": "Unauthorized: Invalid username or password"})
                 return
             token = secrets.token_hex(24)

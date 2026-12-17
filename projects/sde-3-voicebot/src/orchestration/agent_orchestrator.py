@@ -159,7 +159,13 @@ class AgentOrchestrationService:
             try:
                 # Execute registered tool
                 if self.tool_registry.is_registered(step.tool_name):
-                    tool_res = self.tool_registry.execute(step.tool_name, resolved_inputs)
+                    spec = self.tool_registry.get_spec(step.tool_name)
+                    if spec and spec.input_requirements:
+                        allowed_keys = set(spec.input_requirements.keys())
+                        call_inputs = {k: v for k, v in resolved_inputs.items() if k in allowed_keys}
+                    else:
+                        call_inputs = resolved_inputs
+                    tool_res = self.tool_registry.execute(step.tool_name, call_inputs)
                     step.output = tool_res
                     step.status = StepState.COMPLETED
                     completed_outputs[step.step_id] = tool_res

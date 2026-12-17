@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0",
+  "fixture_id": "replay-06-duplicate-submission",
+  "description": "Duplicate workflow submission reusing completed idempotency record without re-executing tool.",
+  "scenario": "duplicate_submission",
+  "granted_scopes": ["task:read"],
+  "workflow_id": "wf-replay-06",
+  "run_id": "run-replay-06",
+  "steps": [
+    {
+      "step_id": "s1",
+      "name": "Idempotent Check",
+      "tool_name": "mock_task_checker",
+      "inputs": {"task_id": "task-audit-101"},
+      "dependencies": [],
+      "is_consequential": false
+    }
+  ],
+  "deterministic_responses": {
+    "s1": {"status": "success", "task_id": "task-audit-101", "task_status": "completed", "simulated": true}
+  },
+  "expected": {
+    "final_state": "succeeded",
+    "step_statuses": {"s1": "completed"},
+    "approval_status": null
+  }
+}

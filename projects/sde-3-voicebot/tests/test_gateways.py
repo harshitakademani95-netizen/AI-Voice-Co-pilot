@@ -19,7 +19,7 @@ try:
         AudioGatewayError,
         AudioModuleUnavailableError,
         GatewayTimeoutError,
-        InvalidStateTransitionError,
+        InvalidSessionTransitionError,
         SessionNotFoundError,
         TranscriptionGatewayError,
         TranscriptionModuleUnavailableError,
@@ -36,7 +36,7 @@ except ImportError:
         AudioGatewayError,
         AudioModuleUnavailableError,
         GatewayTimeoutError,
-        InvalidStateTransitionError,
+        InvalidSessionTransitionError,
         SessionNotFoundError,
         TranscriptionGatewayError,
         TranscriptionModuleUnavailableError,
@@ -303,7 +303,7 @@ class TestBackendGatewayService:
         session_repository.transition(session.session_id, SessionState.ACTIVE)
         session_repository.transition(session.session_id, SessionState.STOPPED)
 
-        with pytest.raises(InvalidStateTransitionError) as exc_info:
+        with pytest.raises(InvalidSessionTransitionError) as exc_info:
             gateway_svc.process_session_audio(
                 session_id=session.session_id,
                 audio_data=b"\x00\x01" * 320,
@@ -315,7 +315,7 @@ class TestBackendGatewayService:
         session_repository.transition(session.session_id, SessionState.ACTIVE)
         session_repository.transition(session.session_id, SessionState.PAUSED)
 
-        with pytest.raises(InvalidStateTransitionError) as exc_info:
+        with pytest.raises(InvalidSessionTransitionError) as exc_info:
             gateway_svc.process_session_audio(
                 session_id=session.session_id,
                 audio_data=b"\x00\x01" * 320,

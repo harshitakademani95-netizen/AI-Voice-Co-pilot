@@ -45,3 +45,6 @@ jobs:
 
       - name: Run Week 4 hardening demo
         run: python demo_week4.py
+
+      - name: Run W4 Agentic Workflow Week 4 demo
+        run: python demo_w4_week4.py

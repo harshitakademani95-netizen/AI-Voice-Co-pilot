@@ -47,6 +47,74 @@ APPROVAL_REQUIRED_RISK_LEVELS: Set[RiskLevel] = {
     RiskLevel.CRITICAL,
 }
 
+# Canonical Day 26 Tool-Risk Policy Matrix covering every registered tool.
+TOOL_POLICY_MATRIX: Dict[str, Dict[str, Any]] = {
+    "mock_task_checker": {
+        "risk_level": RiskLevel.INFORMATIONAL,
+        "approval_required": False,
+        "required_scopes": ["task:read"],
+        "idempotent": True,
+        "mock_only": True,
+        "enforcement_rule": (
+            "Auto-executable when 'task:read' scope is granted; deny by default if scope is missing; "
+            "idempotent with bounded retries (max_retries=3)."
+        ),
+    },
+    "mock_report_generator": {
+        "risk_level": RiskLevel.SENSITIVE,
+        "approval_required": True,
+        "required_scopes": ["report:write"],
+        "idempotent": False,
+        "mock_only": True,
+        "enforcement_rule": (
+            "Approval-gated (requires explicit human approval and 'report:write' scope); "
+            "non-idempotent (max_retries=0); blocked if pending, rejected, or expired."
+        ),
+    },
+}
+
+
+def validate_tool_policy(spec: Optional[ToolSpec]) -> Dict[str, Any]:
+    """
+    Validate that a registered ToolSpec has a complete, consistent entry in
+    TOOL_POLICY_MATRIX and conforms to risk-level invariants.
+    """
+    if spec is None:
+        raise PermissionScopeError("Policy violation: missing ToolSpec for tool.")
+    if spec.name not in TOOL_POLICY_MATRIX:
+        raise PermissionScopeError(
+            f"Policy violation: registered tool '{spec.name}' has no entry in TOOL_POLICY_MATRIX."
+        )
+    policy = TOOL_POLICY_MATRIX[spec.name]
+    if not isinstance(spec.risk_level, RiskLevel) or spec.risk_level != policy["risk_level"]:
+        raise PermissionScopeError(
+            f"Policy violation: tool '{spec.name}' risk_level '{spec.risk_level}' does not match "
+            f"policy '{policy['risk_level']}'."
+        )
+    if spec.risk_level in APPROVAL_REQUIRED_RISK_LEVELS and not spec.is_consequential:
+        raise PermissionScopeError(
+            f"Policy violation: approval-required tool '{spec.name}' ({spec.risk_level.value}) "
+            f"must declare is_consequential=True."
+        )
+    if bool(spec.is_consequential) != bool(policy["approval_required"]):
+        raise PermissionScopeError(
+            f"Policy violation: tool '{spec.name}' approval requirement mismatch."
+        )
+    if list(spec.required_scopes) != list(policy["required_scopes"]):
+        raise PermissionScopeError(
+            f"Policy violation: tool '{spec.name}' required_scopes {spec.required_scopes} "
+            f"do not match policy {policy['required_scopes']}."
+        )
+    return policy
+
+
+def enforce_registry_policies(registry: ToolRegistry) -> Dict[str, Dict[str, Any]]:
+    """Verify every tool registered in `registry` has a valid matching policy entry."""
+    return {
+        name: validate_tool_policy(spec)
+        for name, spec in registry.available_tools.items()
+    }
+
 
 # ---------------------------------------------------------------------------
 # PlanValidator
@@ -213,6 +281,8 @@ class PlanValidator:
         spec = self.registry.get_spec(step.tool_name)
         if not spec:
             return errors
+
+        validate_tool_policy(spec)
 
         if spec.risk_level in APPROVAL_REQUIRED_RISK_LEVELS and not step.is_consequential:
             errors.append(

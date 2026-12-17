@@ -9,6 +9,7 @@ if str(_src_dir) not in sys.path:
 if str(_project_dir) not in sys.path:
     sys.path.insert(0, str(_project_dir))
 
+import os
 from typing import List
 import pytest
 from starlette.testclient import TestClient
@@ -18,6 +19,34 @@ from src.core.idempotency import idempotency_manager
 from src.core.security import rate_limiter
 from src.repositories.approval_repository import approval_repository
 from src.repositories.session_repository import session_repository
+
+# Isolated test-only credentials injected before test modules import server/auth.
+_TEST_AUTH_DEFAULTS = {
+    "W4_REVIEWER_PASSWORD": "local-reviewer-pass",
+    "W4_ADMIN_PASSWORD": "local-admin-pass",
+    "W4_VIEWER_PASSWORD": "local-viewer-pass",
+}
+for _k, _v in _TEST_AUTH_DEFAULTS.items():
+    os.environ.setdefault(_k, _v)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def configure_test_auth_credentials():
+    """
+    Inject isolated test-only credentials into os.environ for pytest runs so
+    production code (src/core/auth.py, server.py) never carries hardcoded passwords.
+    """
+    previous = {k: os.environ.get(k) for k in _TEST_AUTH_DEFAULTS}
+    for k, v in _TEST_AUTH_DEFAULTS.items():
+        os.environ.setdefault(k, v)
+    try:
+        yield
+    finally:
+        for k, orig in previous.items():
+            if orig is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = orig
 
 try:
     from voice_stt.schemas import (

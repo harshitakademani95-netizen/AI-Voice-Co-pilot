@@ -28,10 +28,16 @@ class AuthenticatedUser:
     permissions: FrozenSet[str]
 
 
-# Local users matching server.py conventions plus a read-only viewer role for 403 tests.
+def _get_env_password(env_var: str) -> Optional[str]:
+    """Read credential strictly from environment; returns None (fail closed) if unset."""
+    value = os.environ.get(env_var)
+    return value if value else None
+
+
+# Local users configured strictly via environment variables (no hardcoded fallback passwords).
 LOCAL_USERS: Dict[str, Dict[str, object]] = {
     "reviewer": {
-        "password": os.environ.get("W4_REVIEWER_PASSWORD", "local-reviewer-pass"),
+        "password_env": "W4_REVIEWER_PASSWORD",
         "identity": "Suhani A (local-reviewer)",
         "role": "reviewer",
         "permissions": frozenset(
@@ -39,7 +45,7 @@ LOCAL_USERS: Dict[str, Dict[str, object]] = {
         ),
     },
     "admin": {
-        "password": os.environ.get("W4_ADMIN_PASSWORD", "local-admin-pass"),
+        "password_env": "W4_ADMIN_PASSWORD",
         "identity": "Admin (local-operator)",
         "role": "admin",
         "permissions": frozenset(
@@ -47,7 +53,7 @@ LOCAL_USERS: Dict[str, Dict[str, object]] = {
         ),
     },
     "viewer": {
-        "password": os.environ.get("W4_VIEWER_PASSWORD", "local-viewer-pass"),
+        "password_env": "W4_VIEWER_PASSWORD",
         "identity": "Observer (read-only)",
         "role": "viewer",
         "permissions": frozenset({"session:read"}),
@@ -97,7 +103,8 @@ def verify_authorization_header(auth_header: Optional[str]) -> Optional[Authenti
         except Exception:
             return None
         rec = LOCAL_USERS.get(username)
-        if rec and hmac.compare_digest(password, str(rec["password"])):
+        expected_pw = _get_env_password(str(rec["password_env"])) if rec else None
+        if rec and expected_pw is not None and hmac.compare_digest(password, expected_pw):
             return AuthenticatedUser(
                 username=username,
                 identity=str(rec["identity"]),

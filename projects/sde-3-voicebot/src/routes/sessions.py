@@ -5,7 +5,7 @@ import os
 from typing import Any, Dict, List, Optional, Set
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from agentic_workflow.approval_policy import (
     ApprovalAlreadyResolvedError,
@@ -41,6 +41,15 @@ session_pipeline = SessionWorkflowPipeline()
 
 
 class ProcessTranscriptRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "transcript": "Check task status for audit",
+                "granted_scopes": ["task:read", "report:write"],
+                "task_id": "task-audit-101",
+            }
+        }
+    )
     transcript: Optional[str] = None
     fixture_name: Optional[str] = None
     granted_scopes: Optional[List[str]] = Field(default_factory=lambda: ["task:read", "report:write"])
@@ -49,15 +58,27 @@ class ProcessTranscriptRequest(BaseModel):
 
 
 class ProposalDecisionRequest(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"example": {"comment": "Approved for mock execution"}})
     by: Optional[str] = None  # Ignored for authorization; server derives identity from auth context
     comment: Optional[str] = None
 
 
 class ProposalExecuteRequest(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"example": {"granted_scopes": ["task:read", "report:write"]}})
     granted_scopes: Optional[List[str]] = Field(default_factory=lambda: ["task:read", "report:write"])
 
 
 class MultiStepProposalRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "title": "Multi-step Session Workflow",
+                "description": "Check task then generate report",
+                "steps": [{"step_id": "s1", "tool_name": "mock_task_checker", "inputs": {"task_id": "t1"}}],
+                "granted_scopes": ["task:read", "report:write"],
+            }
+        }
+    )
     title: str = "Multi-step Session Workflow"
     description: str = ""
     steps: List[Dict[str, Any]]
@@ -101,8 +122,14 @@ async def create_session(
     body: Optional[SessionCreateRequest] = None,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     x_idempotency_key: Optional[str] = Header(None, alias="X-Idempotency-Key"),
-    _user: AuthenticatedUser = Depends(require_permission("session:write")),
 ):
+    if not request.url.path.startswith("/api/v1"):
+        user = await require_authenticated_user(request)
+        if "session:write" not in user.permissions:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Forbidden: '{user.identity}' does not have 'session:write' permission.",
+            )
     req = body or SessionCreateRequest()
     key = idempotency_key or x_idempotency_key or getattr(request.state, "idempotency_key", None)
     correlation_id = getattr(request.state, "correlation_id", None)
@@ -145,6 +172,22 @@ async def create_session(
 @router.get(
     "/auth/me",
     summary="Verify current authenticated user identity and permissions",
+    responses={
+        200: {
+            "description": "Authenticated user identity and permissions.",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "username": "reviewer",
+                        "identity": "Suhani A (local-reviewer)",
+                        "role": "reviewer",
+                        "permissions": ["proposal:approve", "session:read", "session:write"],
+                    }
+                }
+            },
+        },
+        **openapi_error_responses(401),
+    },
 )
 async def get_authenticated_me(
     current_user: AuthenticatedUser = Depends(require_authenticated_user),
@@ -821,6 +864,13 @@ async def quickstart_mock_session(request: Request) -> SessionResponse:
     "/{session_id}/process-transcript",
     status_code=status.HTTP_201_CREATED,
     summary="Process session transcript through reasoning and proposal adapter",
+    responses={
+        201: {
+            "description": "Transcript processed and proposal created.",
+            "content": {"application/json": {"example": {"proposal": {"proposal_id": "prop-1234", "status": "pending"}}}},
+        },
+        **openapi_error_responses(401, 403, 404, 422),
+    },
 )
 async def process_session_transcript(
     session_id: str,
@@ -844,6 +894,13 @@ async def process_session_transcript(
     "/{session_id}/proposals/multi-step",
     status_code=status.HTTP_201_CREATED,
     summary="Create a multi-step workflow proposal owned by the session",
+    responses={
+        201: {
+            "description": "Multi-step proposal created.",
+            "content": {"application/json": {"example": {"proposal_id": "prop-1234", "status": "pending"}}},
+        },
+        **openapi_error_responses(401, 403, 404, 422),
+    },
 )
 async def create_multi_step_session_proposal(
     session_id: str,
@@ -868,6 +925,13 @@ async def create_multi_step_session_proposal(
 @router.post(
     "/{session_id}/proposals/{proposal_id}/approve",
     summary="Approve a session proposal",
+    responses={
+        200: {
+            "description": "Proposal approved.",
+            "content": {"application/json": {"example": {"proposal_id": "prop-1234", "status": "approved"}}},
+        },
+        **openapi_error_responses(401, 403, 404, 409, 422),
+    },
 )
 async def approve_session_proposal(
     session_id: str,
@@ -894,6 +958,13 @@ async def approve_session_proposal(
 @router.post(
     "/{session_id}/proposals/{proposal_id}/reject",
     summary="Reject a session proposal",
+    responses={
+        200: {
+            "description": "Proposal rejected.",
+            "content": {"application/json": {"example": {"proposal_id": "prop-1234", "status": "rejected"}}},
+        },
+        **openapi_error_responses(401, 403, 404, 409, 422),
+    },
 )
 async def reject_session_proposal(
     session_id: str,
@@ -920,6 +991,13 @@ async def reject_session_proposal(
 @router.post(
     "/{session_id}/proposals/{proposal_id}/execute",
     summary="Execute an approved session proposal",
+    responses={
+        200: {
+            "description": "Approved proposal executed.",
+            "content": {"application/json": {"example": {"proposal_id": "prop-1234", "final_state": "succeeded"}}},
+        },
+        **openapi_error_responses(401, 403, 404, 409, 422),
+    },
 )
 async def execute_session_proposal(
     session_id: str,

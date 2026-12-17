@@ -8,7 +8,7 @@ from src.core.errors import (
     AppError,
     AudioGatewayError,
     AudioModuleUnavailableError,
-    InvalidStateTransitionError,
+    InvalidSessionTransitionError,
     SessionNotFoundError,
     TranscriptionGatewayError,
     TranscriptionModuleUnavailableError,
@@ -93,13 +93,13 @@ class BackendGatewayService:
 
         current_state = session.state.value if hasattr(session.state, "value") else str(session.state)
         if current_state in ("stopped", "completed", "failed", "expired"):
-            raise InvalidStateTransitionError(
+            raise InvalidSessionTransitionError(
                 current_state=current_state,
                 target_state="audio_processing",
                 reason=f"Session {session_id} is in terminal state '{current_state}' and cannot process audio.",
             )
         if current_state == "paused":
-            raise InvalidStateTransitionError(
+            raise InvalidSessionTransitionError(
                 current_state=current_state,
                 target_state="audio_processing",
                 reason=f"Session {session_id} is paused; resume session before sending audio.",
