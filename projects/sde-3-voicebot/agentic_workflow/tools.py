@@ -23,13 +23,18 @@ Strict Boundaries:
 from __future__ import annotations
 
 from typing import Any, Callable, Dict, Optional
-import uuid
+import hashlib
 
 from agentic_workflow.schemas import RiskLevel, ToolSpec
 
 
 class ToolExecutionError(Exception):
     """Raised when a mock tool fails validation or execution."""
+    pass
+
+
+class InvalidArgumentsError(ToolExecutionError, ValueError):
+    """Raised when tool arguments fail validation against the tool specification."""
     pass
 
 
@@ -97,7 +102,7 @@ def mock_report_generator(inputs: Dict[str, Any]) -> Dict[str, Any]:
     if not title or not isinstance(title, str) or not title.strip():
         raise ToolExecutionError("Parameter 'title' (or 'report_title') is required and must be a non-empty string.")
 
-    report_id = f"rep-{uuid.uuid4().hex[:8]}"
+    report_id = f"rep-{hashlib.sha256(title.encode('utf-8')).hexdigest()[:8]}"
     report_entry = {
         "report_id": report_id,
         "title": title,
@@ -125,6 +130,10 @@ TASK_CHECKER_SPEC = ToolSpec(
     },
     is_consequential=False,
     risk_level=RiskLevel.INFORMATIONAL,
+    idempotent=True,
+    timeout_seconds=5.0,
+    max_retries=3,
+    required_scopes=["task:read"],
 )
 
 REPORT_GENERATOR_SPEC = ToolSpec(
@@ -132,10 +141,18 @@ REPORT_GENERATOR_SPEC = ToolSpec(
     description="Accepts sample data or task-checker output and generates a simulated report (consequential).",
     input_requirements={
         "title": {"type": "string", "description": "Title of the report to generate"},
-        "sample_data": {"type": "object", "description": "Optional payload or task checker metrics to summarize"}
+        "sample_data": {
+            "type": "object",
+            "description": "Optional payload or task checker metrics to summarize",
+            "optional": True,
+        }
     },
     is_consequential=True,
     risk_level=RiskLevel.SENSITIVE,
+    idempotent=False,
+    timeout_seconds=5.0,
+    max_retries=0,
+    required_scopes=["report:write"],
 )
 
 
@@ -172,17 +189,77 @@ class ToolRegistry:
             raise ToolExecutionError(f"Tool '{name}' is not registered.")
         return spec.is_consequential
 
+    def validate_arguments(self, name: str, inputs: Dict[str, Any]) -> None:
+        """
+        Validate inputs against tool's declared input requirements.
+        Rejects missing required arguments, invalid types, and unexpected arguments.
+
+        Raises:
+            ToolExecutionError: If tool is not registered.
+            InvalidArgumentsError: If arguments fail schema/type validation or contain unexpected keys.
+        """
+        if not self.is_registered(name):
+            raise ToolExecutionError(
+                f"Security violation: Tool '{name}' is not in the permitted harmless mock tools registry."
+            )
+        if not isinstance(inputs, dict):
+            raise InvalidArgumentsError(f"Tool '{name}' inputs must be a dictionary.")
+
+        spec = self.get_spec(name)
+        if not spec:
+            return
+
+        allowed_keys = set(spec.input_requirements.keys())
+        alias_map: Dict[str, str] = {}
+        if name == "mock_report_generator":
+            alias_map = {"report_title": "title", "details": "sample_data"}
+
+        unexpected_keys = [
+            key for key in inputs.keys()
+            if key not in allowed_keys and key not in alias_map
+        ]
+        if unexpected_keys:
+            raise InvalidArgumentsError(
+                f"Tool '{name}' received unexpected argument(s): {sorted(unexpected_keys)}. "
+                f"Allowed arguments: {sorted(allowed_keys)}."
+            )
+
+        for param, config in spec.input_requirements.items():
+            is_optional = config.get("optional", False) if isinstance(config, dict) else False
+            val = inputs.get(param)
+            # Support known aliases
+            if val is None:
+                if name == "mock_report_generator" and param == "title":
+                    val = inputs.get("report_title")
+                elif name == "mock_report_generator" and param == "sample_data":
+                    val = inputs.get("details")
+
+            if not is_optional and val is None:
+                raise InvalidArgumentsError(
+                    f"Tool '{name}' missing required argument '{param}'."
+                )
+
+            if val is not None:
+                expected_type = config.get("type") if isinstance(config, dict) else None
+                if expected_type == "string":
+                    if not isinstance(val, str) or not val.strip():
+                        raise InvalidArgumentsError(
+                            f"Tool '{name}' argument '{param}' must be a non-empty string."
+                        )
+                elif expected_type == "object":
+                    if not isinstance(val, (dict, list)):
+                        raise InvalidArgumentsError(
+                            f"Tool '{name}' argument '{param}' must be an object."
+                        )
+
     def execute(self, name: str, inputs: Dict[str, Any]) -> Any:
         """
-        Execute tool strictly within mock mode.
+        Execute tool strictly within mock mode after validating arguments.
 
         Raises:
             ToolExecutionError: If tool is unknown or arguments are invalid.
         """
-        if name not in self._tools:
-            raise ToolExecutionError(
-                f"Security violation: Tool '{name}' is not in the permitted harmless mock tools registry."
-            )
+        self.validate_arguments(name, inputs)
         func = self._tools[name]
         return func(inputs)
 

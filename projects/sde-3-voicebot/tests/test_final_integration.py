@@ -263,7 +263,7 @@ class TestFinalIntegrationDay21(unittest.TestCase):
         validate_proposal(proposal, registry=self.registry)
 
         # Execute to trigger approval request
-        self.executor.execute(proposal.plan)
+        self.executor.execute(proposal.plan, granted_scopes=["task:read", "report:write"])
         step_id = proposal.plan.steps[0].step_id
         appr_req = self.executor.get_approval_request_for_step(proposal.plan.workflow_id, step_id)
         self.assertIsNotNone(appr_req)
@@ -272,7 +272,7 @@ class TestFinalIntegrationDay21(unittest.TestCase):
         self.executor.reject_request(appr_req.approval_id, by="ComplianceOfficer", comment="Unauthorized operation.")
 
         # Re-running executor with rejected approval cancels workflow
-        deny_res = self.executor.execute(proposal.plan)
+        deny_res = self.executor.execute(proposal.plan, granted_scopes=["task:read", "report:write"])
         self.assertEqual(deny_res.final_state, WorkflowState.CANCELLED)
         self.assertEqual(len(deny_res.executed_step_ids), 0)
         self.assertIn("cancelled", deny_res.summary.lower())
@@ -435,11 +435,11 @@ class TestFinalIntegrationDay21(unittest.TestCase):
         )
         prop_rep = build_workflow_proposal(res_rep, registry=self.registry, created_at=self.simulated_time)
         validate_proposal(prop_rep, registry=self.registry)
-        self.executor.execute(prop_rep.plan)
+        self.executor.execute(prop_rep.plan, granted_scopes=["report:write"])
         step_b = prop_rep.plan.steps[0].step_id
         appr = self.executor.get_approval_request_for_step(prop_rep.plan.workflow_id, step_b)
         self.executor.approve_request(appr.approval_id, by="TestVerifier")
-        out_rep = self.executor.execute(prop_rep.plan)
+        out_rep = self.executor.execute(prop_rep.plan, granted_scopes=["report:write"])
 
         self.assertTrue(out_rep.step_outputs[step_b]["simulated"])
         self.assertIn("Simulated report", out_rep.step_outputs[step_b]["summary"])

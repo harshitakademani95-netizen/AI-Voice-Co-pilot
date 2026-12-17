@@ -241,7 +241,8 @@ def build_workflow_proposal(
 
     # Invariant 4: Construct default harmless mock inputs
     if tool_inputs is not None:
-        inputs = dict(tool_inputs)
+        _bypass_keys = {"status", "approval", "skip_confirmation", "approved", "bypass_auth"}
+        inputs = {k: v for k, v in dict(tool_inputs).items() if k not in _bypass_keys}
     else:
         if tool_name == "mock_task_checker":
             inputs = {"task_id": "task-audit-101"}
@@ -365,6 +366,7 @@ def handoff_to_executor(
     executor: Optional[WorkflowExecutor] = None,
     state_machine: Optional[WorkflowStateMachine] = None,
     registry: Optional[ToolRegistry] = None,
+    granted_scopes: Optional[List[str]] = None,
 ) -> WorkflowResult:
     """
     Hand off a validated WorkflowProposal to WorkflowExecutor for state-checked execution.
@@ -382,5 +384,13 @@ def handoff_to_executor(
         validate_proposal(proposal, registry=registry)
 
     exec_instance = executor or WorkflowExecutor(tool_registry=registry or ToolRegistry())
-    return exec_instance.execute(proposal.plan, sm=state_machine)
+    effective_scopes = granted_scopes
+    if effective_scopes is None:
+        scopes_set = set()
+        for step in proposal.plan.steps:
+            spec = exec_instance.tool_registry.get_spec(step.tool_name)
+            if spec and spec.required_scopes:
+                scopes_set.update(spec.required_scopes)
+        effective_scopes = sorted(scopes_set)
+    return exec_instance.execute(proposal.plan, sm=state_machine, granted_scopes=effective_scopes)
 

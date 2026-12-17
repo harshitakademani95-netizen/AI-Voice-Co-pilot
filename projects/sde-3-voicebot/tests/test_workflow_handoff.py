@@ -428,19 +428,19 @@ class TestWorkflowProposalHandoffDay20(unittest.TestCase):
         validate_proposal(proposal, registry=self.registry)
 
         # Trigger approval request
-        self.executor.execute(proposal.plan)
+        self.executor.execute(proposal.plan, granted_scopes=["task:read", "report:write"])
         step_id = proposal.plan.steps[0].step_id
         appr = self.executor.get_approval_request_for_step(proposal.plan.workflow_id, step_id)
         self.assertIsNotNone(appr)
 
         # Approve and execute to completion
         self.executor.approve_request(appr.approval_id, by="Auditor")
-        res1 = self.executor.execute(proposal.plan)
+        res1 = self.executor.execute(proposal.plan, granted_scopes=["task:read", "report:write"])
         self.assertEqual(res1.final_state, WorkflowState.SUCCEEDED)
 
         # Completed terminal workflows cannot be re-executed without reset
         with self.assertRaises(InvalidStateTransitionError):
-            self.executor.execute(proposal.plan)
+            self.executor.execute(proposal.plan, granted_scopes=["task:read", "report:write"])
 
     # -------------------------------------------------------------------------
     # Scenario 11: Prompt Injection Claims Cannot Downgrade Risk
@@ -592,11 +592,11 @@ class TestWorkflowProposalHandoffDay20(unittest.TestCase):
         )
         p_rep = build_workflow_proposal(res_rep, registry=self.registry, created_at=self.simulated_time)
         validate_proposal(p_rep, registry=self.registry)
-        self.executor.execute(p_rep.plan)
+        self.executor.execute(p_rep.plan, granted_scopes=["report:write"])
         step_id_b = p_rep.plan.steps[0].step_id
         appr = self.executor.get_approval_request_for_step(p_rep.plan.workflow_id, step_id_b)
         self.executor.approve_request(appr.approval_id, by="TestRunner")
-        out_rep = self.executor.execute(p_rep.plan)
+        out_rep = self.executor.execute(p_rep.plan, granted_scopes=["report:write"])
 
         self.assertTrue(out_rep.step_outputs[step_id_b]["simulated"])
         self.assertIn("Simulated report", out_rep.step_outputs[step_id_b]["summary"])

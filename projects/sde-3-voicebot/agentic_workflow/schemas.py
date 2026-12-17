@@ -18,6 +18,8 @@ Strict validation is enforced on all schemas:
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
@@ -61,11 +63,81 @@ class ApprovalStatus(str, Enum):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
+    EXPIRED = "expired"
 
 
 class InvalidPlanError(ValueError):
     """Raised when a workflow plan fails semantic or structural validation."""
     pass
+
+
+class PlanValidationError(InvalidPlanError):
+    """Raised when a workflow plan fails semantic or structural validation."""
+    pass
+
+
+class ToolArgumentError(PlanValidationError):
+    """Raised when a step's inputs do not satisfy the tool's input_requirements."""
+    pass
+
+
+class PermissionScopeError(PlanValidationError):
+    """Raised when a step requires permission scopes not granted."""
+    pass
+
+
+class UnknownToolError(PlanValidationError):
+    """Raised when a step references a tool not in the registry."""
+    pass
+
+
+class ApprovalExpiredError(Exception):
+    """Raised when an approval request has expired."""
+    pass
+
+
+class ExecutionTimeoutError(Exception):
+    """Raised when tool execution exceeds the configured timeout."""
+    pass
+
+
+class WorkflowCancelledError(Exception):
+    """Raised when a workflow or step is cancelled."""
+    pass
+
+
+class CheckpointError(Exception):
+    """Raised when a workflow checkpoint is missing, corrupted, or incompatible."""
+    pass
+
+
+class RecoveryError(Exception):
+    """Raised when workflow recovery from a checkpoint fails."""
+    pass
+
+
+class DuplicateExecutionError(Exception):
+    """Raised when a concurrent duplicate step execution is blocked."""
+    pass
+
+
+class ProposalError(Exception):
+    """Raised when a reasoning proposal fails validation, lookup, or authorization."""
+    pass
+
+
+class ProposalModificationError(ProposalError):
+    """Raised when a reasoning proposal was modified after approval."""
+    pass
+
+
+class ProposalStatus(str, Enum):
+    """Lifecycle status of a reasoning proposal."""
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+    EXECUTED = "executed"
 
 
 class ToolSpec(BaseModel):
@@ -88,6 +160,25 @@ class ToolSpec(BaseModel):
     risk_level: RiskLevel = Field(
         default=RiskLevel.INFORMATIONAL,
         description="Assigned safety risk category"
+    )
+    idempotent: bool = Field(
+        default=False,
+        description="Flag indicating if tool operations can be safely retried"
+    )
+    timeout_seconds: float = Field(
+        default=5.0,
+        gt=0.0,
+        description="Maximum execution time before timeout in seconds"
+    )
+    max_retries: int = Field(
+        default=0,
+        ge=0,
+        le=3,
+        description="Bounded retry attempts (0-3) for eligible idempotent operations"
+    )
+    required_scopes: List[str] = Field(
+        default_factory=list,
+        description="Permission scopes required to execute this tool"
     )
 
     @property
@@ -121,6 +212,7 @@ class ApprovalRequest(BaseModel):
     is_consumed: bool = Field(default=False, description="Whether this approval has been consumed by execution")
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     resolved_at: Optional[str] = Field(default=None, description="Timestamp when decision was made")
+    expires_at: Optional[str] = Field(default=None, description="ISO timestamp when approval request expires")
 
     @property
     def request_id(self) -> str:
@@ -144,6 +236,9 @@ class ApprovalRequest(BaseModel):
 
     def approve(self, by: Optional[str] = None, comment: Optional[str] = None) -> None:
         """Record explicit approval decision."""
+        if self.is_expired():
+            self.expire()
+            raise ApprovalExpiredError(f"Approval request '{self.approval_id}' has expired.")
         self.status = ApprovalStatus.APPROVED
         self.decided_by = by
         self.decision_details = comment
@@ -155,6 +250,24 @@ class ApprovalRequest(BaseModel):
         self.decided_by = by
         self.decision_details = comment
         self.resolved_at = datetime.now(timezone.utc).isoformat()
+
+    def expire(self) -> None:
+        """Record expiration of this approval request."""
+        self.status = ApprovalStatus.EXPIRED
+        self.resolved_at = datetime.now(timezone.utc).isoformat()
+
+    def is_expired(self, current_time: Optional[datetime] = None) -> bool:
+        """Check whether this approval request has passed its expiration timestamp."""
+        if self.status == ApprovalStatus.EXPIRED:
+            return True
+        if not self.expires_at:
+            return False
+        now = current_time or datetime.now(timezone.utc)
+        try:
+            exp = datetime.fromisoformat(self.expires_at)
+            return now > exp
+        except Exception:
+            return False
 
     def consume(self) -> None:
         """Mark this approval as consumed so it cannot authorize another execution."""
@@ -275,45 +388,57 @@ class WorkflowPlan(BaseModel):
         seen_step_ids = set()
         step_map = {step.step_id: step for step in self.steps}
 
+        # Pass 1: Step validity, unique IDs, self-dependencies, and missing dependencies
         for idx, step in enumerate(self.steps):
             if not isinstance(step, WorkflowStep):
                 raise InvalidPlanError(f"Step at index {idx} is not an instance of WorkflowStep.")
             step.validate_step()
             if step.step_id in seen_step_ids:
                 raise InvalidPlanError(f"Duplicate step_id found: '{step.step_id}'. Step IDs must be unique.")
+            seen_step_ids.add(step.step_id)
 
-            # Validate dependencies appear EARLIER in the step list
+        for step in self.steps:
             for dep in step.dependencies:
                 if dep == step.step_id:
                     raise InvalidPlanError(f"Step '{step.step_id}' cannot depend on itself.")
-                if dep not in seen_step_ids:
-                    if dep in step_map:
-                        raise InvalidPlanError(
-                            f"Step '{step.step_id}' depends on '{dep}', but dependencies must appear earlier in the step list."
-                        )
-                    else:
-                        raise InvalidPlanError(f"Step '{step.step_id}' references unknown dependency '{dep}'.")
+                if dep not in step_map:
+                    raise InvalidPlanError(f"Step '{step.step_id}' references unknown dependency '{dep}'.")
 
-            seen_step_ids.add(step.step_id)
+        # Pass 2: Cycle detection before dependency ordering so cycles are reported clearly
+        WHITE, GRAY, BLACK = 0, 1, 2
+        color: Dict[str, int] = {step.step_id: WHITE for step in self.steps}
+        path: List[str] = []
 
-        # Cycle detection check
-        visited: Dict[str, int] = {}  # 0: visiting, 1: visited
-
-        def check_cycle(sid: str) -> bool:
-            visited[sid] = 0
+        def find_cycle(sid: str) -> Optional[str]:
+            color[sid] = GRAY
+            path.append(sid)
             for dep_id in step_map[sid].dependencies:
-                if dep_id in visited:
-                    if visited[dep_id] == 0:
-                        return True
-                elif check_cycle(dep_id):
-                    return True
-            visited[sid] = 1
-            return False
+                if color[dep_id] == GRAY:
+                    cycle_start = path.index(dep_id)
+                    return " -> ".join(path[cycle_start:] + [dep_id])
+                if color[dep_id] == WHITE:
+                    found = find_cycle(dep_id)
+                    if found:
+                        return found
+            path.pop()
+            color[sid] = BLACK
+            return None
 
         for step in self.steps:
-            if step.step_id not in visited:
-                if check_cycle(step.step_id):
-                    raise InvalidPlanError("Cyclic dependency detected in workflow steps.")
+            if color[step.step_id] == WHITE:
+                cycle_path = find_cycle(step.step_id)
+                if cycle_path:
+                    raise InvalidPlanError(f"Cyclic dependency detected in workflow steps: {cycle_path}.")
+
+        # Pass 3: Validate dependencies appear EARLIER in the step list
+        ordered_seen: set[str] = set()
+        for step in self.steps:
+            for dep in step.dependencies:
+                if dep not in ordered_seen:
+                    raise InvalidPlanError(
+                        f"Step '{step.step_id}' depends on '{dep}', but dependencies must appear earlier in the step list."
+                    )
+            ordered_seen.add(step.step_id)
 
         return self
 
@@ -323,6 +448,180 @@ class WorkflowPlan(BaseModel):
 
     def to_dict(self) -> Dict[str, Any]:
         return self.model_dump()
+
+
+class AuditEvent(BaseModel):
+    """
+    Immutable audit record capturing execution, policy, and step-level lifecycle events.
+    Contains no raw inputs, secrets, outputs, or tracebacks.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(
+        default_factory=lambda: f"evt-{uuid.uuid4().hex[:12]}",
+        description="Unique audit event identifier"
+    )
+    event_type: str = Field(..., description="Audit event identifier")
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    workflow_id: str = Field(..., description="Associated workflow plan ID")
+    run_id: Optional[str] = Field(default=None, description="Per-run or plan-instance identifier")
+    step_id: Optional[str] = Field(default=None, description="Target step associated with event")
+    tool_name: Optional[str] = Field(default=None, description="Tool invoked or checked")
+    approval_id: Optional[str] = Field(default=None, description="Associated approval ID")
+    actor: Optional[str] = Field(default=None, description="User, reviewer, or component triggering the event")
+    attempt: Optional[int] = Field(default=None, description="Execution attempt number")
+    idempotency_key: Optional[str] = Field(default=None, description="Deterministic step idempotency key")
+    status: Optional[str] = Field(default=None, description="Step or workflow status at event time")
+    correlation_id: Optional[str] = Field(default=None, description="Correlation ID (e.g. run_id or trace ID)")
+    outcome: Optional[str] = Field(default=None, description="Safe summary outcome of the operation")
+
+
+class IdempotencyStatus(str, Enum):
+    """Execution state tracked per idempotency key."""
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class IdempotencyRecord(BaseModel):
+    """Persistent execution state for a deterministic step idempotency key."""
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str = Field(..., min_length=1)
+    workflow_id: str = Field(..., min_length=1)
+    run_id: Optional[str] = Field(default=None)
+    step_id: str = Field(..., min_length=1)
+    status: IdempotencyStatus = Field(...)
+    attempt: int = Field(default=1, ge=1)
+    owner_id: Optional[str] = Field(default=None)
+    lease_expires_at: Optional[str] = Field(default=None)
+    output: Optional[Any] = Field(default=None)
+    error: Optional[str] = Field(default=None)
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+class WorkflowCheckpoint(BaseModel):
+    """Atomic, versioned checkpoint snapshot for workflow pause/failure recovery."""
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(default=1)
+    checkpoint_id: str = Field(default_factory=lambda: f"ckpt-{uuid.uuid4().hex[:10]}")
+    workflow_id: str = Field(..., min_length=1)
+    run_id: Optional[str] = Field(default=None)
+    state: WorkflowState = Field(...)
+    plan: WorkflowPlan = Field(...)
+    completed_step_ids: List[str] = Field(default_factory=list)
+    failed_step_id: Optional[str] = Field(default=None)
+    pending_step_ids: List[str] = Field(default_factory=list)
+    step_outputs: Dict[str, Any] = Field(default_factory=dict)
+    dependency_state: Dict[str, str] = Field(default_factory=dict)
+    idempotency_keys: Dict[str, str] = Field(default_factory=dict)
+    idempotency_records: Dict[str, IdempotencyRecord] = Field(default_factory=dict)
+    audit_events: List[Dict[str, Any]] = Field(default_factory=list)
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+class ProgressEvent(BaseModel):
+    """Structured workflow and step-level progress notification."""
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(default_factory=lambda: f"prog-{uuid.uuid4().hex[:10]}")
+    workflow_id: str = Field(..., min_length=1)
+    run_id: Optional[str] = Field(default=None)
+    step_id: Optional[str] = Field(default=None)
+    event_type: str = Field(..., min_length=1)
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    status: str = Field(..., min_length=1)
+    completed_steps: int = Field(default=0, ge=0)
+    total_steps: int = Field(default=0, ge=0)
+    progress_percent: float = Field(default=0.0, ge=0.0, le=100.0)
+    message: str = Field(default="")
+
+
+class ProposedStep(BaseModel):
+    """Structured proposed step within a ReasoningProposal (non-executing)."""
+    model_config = ConfigDict(extra="forbid")
+
+    step_id: str = Field(..., min_length=1)
+    name: str = Field(..., min_length=1)
+    description: str = Field(default="")
+    tool_name: str = Field(..., min_length=1)
+    inputs: Dict[str, Any] = Field(default_factory=dict)
+    dependencies: List[str] = Field(default_factory=list)
+    required_scopes: List[str] = Field(default_factory=list)
+    expected_output: str = Field(default="")
+    is_consequential: bool = Field(default=False)
+    risk_level: RiskLevel = Field(default=RiskLevel.INFORMATIONAL)
+
+
+class ReasoningProposal(BaseModel):
+    """
+    Day 19: Structured reasoning proposal representing a validated, non-executing
+    workflow plan awaiting human approval before execution.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_id: str = Field(default_factory=lambda: f"prop-{uuid.uuid4().hex[:10]}")
+    workflow_id: str = Field(..., min_length=1)
+    session_id: Optional[str] = Field(default=None)
+    title: str = Field(default="")
+    description: str = Field(default="")
+    steps: List[ProposedStep] = Field(..., min_length=1)
+    dependencies: Dict[str, List[str]] = Field(default_factory=dict)
+    required_tools: List[str] = Field(default_factory=list)
+    required_scopes: List[str] = Field(default_factory=list)
+    expected_outputs: Dict[str, str] = Field(default_factory=dict)
+    risk_summary: Dict[str, Any] = Field(default_factory=dict)
+    validation_passed: bool = Field(default=False)
+    plan_hash: str = Field(default="")
+    approval_id: Optional[str] = Field(default=None)
+    approval_status: ApprovalStatus = Field(default=ApprovalStatus.PENDING)
+    status: ProposalStatus = Field(default=ProposalStatus.PENDING)
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    reasoning_trace: Optional[Dict[str, Any]] = Field(default=None)
+    execution_result: Optional[Dict[str, Any]] = Field(default=None)
+
+    def compute_plan_hash(self) -> str:
+        """Compute deterministic SHA-256 hash of workflow_id and proposed steps."""
+        payload = {
+            "workflow_id": self.workflow_id,
+            "steps": [
+                {
+                    "step_id": s.step_id,
+                    "tool_name": s.tool_name,
+                    "inputs": s.inputs,
+                    "dependencies": s.dependencies,
+                    "is_consequential": s.is_consequential,
+                }
+                for s in self.steps
+            ],
+        }
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def to_workflow_plan(self) -> WorkflowPlan:
+        """Convert this proposal into an executable WorkflowPlan."""
+        return WorkflowPlan(
+            workflow_id=self.workflow_id,
+            description=self.description or self.title,
+            steps=[
+                WorkflowStep(
+                    step_id=s.step_id,
+                    name=s.name,
+                    tool_name=s.tool_name,
+                    inputs=dict(s.inputs),
+                    is_consequential=s.is_consequential,
+                    dependencies=list(s.dependencies),
+                )
+                for s in self.steps
+            ],
+        )
+
+
+# Compatibility alias for canonical proposal model
+WorkflowProposal = ReasoningProposal
 
 
 class WorkflowResult(BaseModel):
@@ -338,6 +637,9 @@ class WorkflowResult(BaseModel):
     executed_step_ids: List[str] = Field(default_factory=list, description="IDs of successfully executed steps")
     approval_requests: List[ApprovalRequest] = Field(
         default_factory=list, description="Audit log of approval requests generated"
+    )
+    audit_log: List[Dict[str, Any]] = Field(
+        default_factory=list, description="Safe immutable audit trace of execution and policy events"
     )
     error: Optional[str] = Field(default=None, description="Top-level error message if workflow failed")
     start_time: Optional[str] = Field(default=None, description="Execution start timestamp")
@@ -359,3 +661,7 @@ class WorkflowResult(BaseModel):
 
     def to_dict(self) -> Dict[str, Any]:
         return self.model_dump()
+
+
+# Compatibility alias for canonical proposal model
+WorkflowProposal = ReasoningProposal

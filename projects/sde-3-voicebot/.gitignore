@@ -94,6 +94,9 @@ recordings/**/*.pdf
 # Logs
 *.log
 
+# Runtime workflow state
+data/
+
 # Secrets and Configuration
 *.pem
 *.key

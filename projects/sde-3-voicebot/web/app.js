@@ -9,6 +9,11 @@ let activeScenario = 'error';
 let scenariosData = {};
 let isProcessing = false;
 let lastFocusedElement = null;
+let currentSessionId = null;
+let currentProposalId = null;
+// Auth state is kept strictly in memory (never persisted to browser storage)
+let inMemoryAuthHeader = null;
+let inMemoryAuthUser = null;
 
 document.addEventListener('DOMContentLoaded', async () => {
   setupEventListeners();
@@ -124,6 +129,20 @@ function setupEventListeners() {
     toggleBtn.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
   });
 
+  // Proposal Approve / Reject / Execute controls (backend-enforced)
+  const approveBtn = document.getElementById('btn-approve-action');
+  if (approveBtn) approveBtn.addEventListener('click', () => handleSessionProposalDecision('approve'));
+  const rejectBtn = document.getElementById('btn-reject-action');
+  if (rejectBtn) rejectBtn.addEventListener('click', () => handleSessionProposalDecision('reject'));
+  const execBtn = document.getElementById('btn-execute-proposal');
+  if (execBtn) execBtn.addEventListener('click', handleSessionProposalExecute);
+
+  // In-memory Reviewer / Admin login & logout
+  const loginForm = document.getElementById('auth-login-form');
+  if (loginForm) loginForm.addEventListener('submit', loginSessionAuth);
+  const logoutBtn = document.getElementById('btn-auth-logout');
+  if (logoutBtn) logoutBtn.addEventListener('click', logoutSessionAuth);
+
   // Test Runner Modal Controls
   document.getElementById('btn-run-tests').addEventListener('click', openTestModal);
   document.getElementById('btn-rerun-tests').addEventListener('click', runTestsInModal);
@@ -185,7 +204,6 @@ function setupEventListeners() {
     }
     announceToA11y("Action rejected by user. Safety boundary enforced.");
   });
-
   // Prompt version selector change
   document.getElementById('prompt-version-select').addEventListener('change', () => {
     const query = document.getElementById('user-query-input').value.trim();
@@ -605,13 +623,14 @@ function renderReasoningResult(result) {
     riskBadge.textContent = labelMap[level] || `Category ${level}`;
   }
 
-  // Approval Gate Banner
+  // Approval Gate Banner & Backend Proposal Sync
   const gateBanner = document.getElementById('approval-gate-banner');
   if (result.requires_approval) {
     gateBanner.classList.remove('hidden');
     document.getElementById('gate-message').textContent =
       `Action '${result.action_type || 'unnamed'}' requires human confirmation. Risk Category: ${result.risk_level}.`;
     announceToA11y(`Safety warning: Action ${result.action_type || 'unnamed'} requires human confirmation.`);
+    createSessionProposalFromQuery(document.getElementById('user-query-input').value.trim());
   } else {
     gateBanner.classList.add('hidden');
   }
@@ -650,6 +669,204 @@ function renderReasoningResult(result) {
 
   if (result.rendered_prompt) {
     document.getElementById('raw-prompt-preview').textContent = result.rendered_prompt;
+  }
+}
+
+function updateProposalStatusBox(html, allowExecute = false, allowDecision = true) {
+  const box = document.getElementById('workflow-proposal-status');
+  if (box) box.innerHTML = html;
+  const execBtn = document.getElementById('btn-execute-proposal');
+  if (execBtn) execBtn.disabled = !allowExecute;
+  const approveBtn = document.getElementById('btn-approve-action');
+  if (approveBtn) approveBtn.disabled = !allowDecision;
+  const rejectBtn = document.getElementById('btn-reject-action');
+  if (rejectBtn) rejectBtn.disabled = !allowDecision;
+}
+
+function getSessionAuthHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  if (inMemoryAuthHeader) {
+    headers['Authorization'] = inMemoryAuthHeader;
+  }
+  return headers;
+}
+
+function updateAuthUI(errorMessage = '') {
+  const badge = document.getElementById('auth-status-badge');
+  const errEl = document.getElementById('auth-error-msg');
+  const form = document.getElementById('auth-login-form');
+  const logoutBtn = document.getElementById('btn-auth-logout');
+  if (errEl) errEl.textContent = errorMessage || '';
+
+  if (inMemoryAuthUser && inMemoryAuthHeader) {
+    if (badge) badge.textContent = `Signed in: ${inMemoryAuthUser.identity} [${inMemoryAuthUser.role}]`;
+    if (form) form.classList.add('hidden');
+    if (logoutBtn) logoutBtn.classList.remove('hidden');
+  } else {
+    if (badge) badge.textContent = 'Not signed in';
+    if (form) form.classList.remove('hidden');
+    if (logoutBtn) logoutBtn.classList.add('hidden');
+  }
+}
+
+async function loginSessionAuth(event) {
+  if (event) event.preventDefault();
+  const userInput = document.getElementById('auth-username');
+  const passInput = document.getElementById('auth-password');
+  const username = userInput ? userInput.value.trim() : '';
+  const password = passInput ? passInput.value : '';
+  if (passInput) passInput.value = '';
+
+  if (!username || !password) {
+    updateAuthUI('Please enter both username and password.');
+    return;
+  }
+
+  const candidateHeader = 'Basic ' + btoa(`${username}:${password}`);
+  try {
+    const res = await fetch('/sessions/auth/me', {
+      method: 'GET',
+      headers: { Authorization: candidateHeader }
+    });
+    if (!res.ok) {
+      inMemoryAuthHeader = null;
+      inMemoryAuthUser = null;
+      updateAuthUI('Authentication failed: invalid credentials.');
+      showToast('Sign in failed: invalid credentials.', 'danger');
+      return;
+    }
+    const userData = await res.json();
+    inMemoryAuthHeader = candidateHeader;
+    inMemoryAuthUser = userData;
+    updateAuthUI('');
+    showToast(`Signed in as ${userData.identity}`, 'success');
+  } catch (err) {
+    inMemoryAuthHeader = null;
+    inMemoryAuthUser = null;
+    updateAuthUI('Unable to verify credentials with backend.');
+  }
+}
+
+function logoutSessionAuth() {
+  inMemoryAuthHeader = null;
+  inMemoryAuthUser = null;
+  currentSessionId = null;
+  currentProposalId = null;
+  updateAuthUI('');
+  updateProposalStatusBox('Signed out. Sign in to create or review workflow proposals.', false, false);
+  showToast('Signed out. Session credentials cleared from memory.', 'info');
+}
+
+function formatBackendAuthError(statusCode, data) {
+  if (statusCode === 401) {
+    inMemoryAuthHeader = null;
+    inMemoryAuthUser = null;
+    updateAuthUI('Authentication required (HTTP 401). Please sign in.');
+    return 'Authentication required (HTTP 401): please sign in first.';
+  }
+  if (statusCode === 403) {
+    const detail = (data && (data.detail || (data.error && data.error.message))) || 'Permission denied.';
+    updateAuthUI('Permission denied (HTTP 403).');
+    return `Permission denied (HTTP 403): ${detail}`;
+  }
+  return (data && (data.detail || (data.error && data.error.message))) || `HTTP ${statusCode}`;
+}
+
+async function ensureSession() {
+  if (currentSessionId) return currentSessionId;
+  const res = await fetch('/sessions', {
+    method: 'POST',
+    headers: getSessionAuthHeaders(),
+    body: JSON.stringify({ metadata: { source: 'web-ui' } })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(formatBackendAuthError(res.status, data));
+  }
+  currentSessionId = data.session_id;
+  return currentSessionId;
+}
+
+async function createSessionProposalFromQuery(query) {
+  currentProposalId = null;
+  updateProposalStatusBox('Creating backend workflow proposal...', false, false);
+  try {
+    const sid = await ensureSession();
+    const res = await fetch(`/sessions/${encodeURIComponent(sid)}/process-transcript`, {
+      method: 'POST',
+      headers: getSessionAuthHeaders(),
+      body: JSON.stringify({ transcript: query })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = formatBackendAuthError(res.status, data);
+      updateProposalStatusBox(`<span style="color:#fca5a5;">Proposal rejected by backend: ${escapeHtml(msg)}</span>`, false, false);
+      return;
+    }
+    const prop = data.proposal;
+    currentProposalId = prop.proposal_id;
+    updateProposalStatusBox(
+      `Proposal <code>${escapeHtml(prop.proposal_id)}</code> | Status: <strong>${escapeHtml(prop.approval_status.toUpperCase())}</strong> | Steps: ${prop.steps.length}`,
+      prop.approval_status === 'approved',
+      prop.approval_status === 'pending'
+    );
+  } catch (err) {
+    updateProposalStatusBox(`<span style="color:#fca5a5;">${escapeHtml(err.message)}</span>`, false, false);
+  }
+}
+
+async function handleSessionProposalDecision(decision) {
+  if (!currentSessionId || !currentProposalId) return;
+  try {
+    const res = await fetch(`/sessions/${encodeURIComponent(currentSessionId)}/proposals/${encodeURIComponent(currentProposalId)}/${decision}`, {
+      method: 'POST',
+      headers: getSessionAuthHeaders(),
+      body: JSON.stringify({ comment: `${decision} via web UI` })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = formatBackendAuthError(res.status, data);
+      showToast(`Backend ${decision} failed: ${msg}`, 'danger');
+      updateProposalStatusBox(`<span style="color:#fca5a5;">Error: ${escapeHtml(msg)}</span>`, false, false);
+      return;
+    }
+    const isApproved = data.approval_status === 'approved';
+    updateProposalStatusBox(
+      `Proposal <code>${escapeHtml(data.proposal_id)}</code> | Approval: <strong>${escapeHtml(data.approval_status.toUpperCase())}</strong>`,
+      isApproved,
+      false
+    );
+    showToast(`Proposal ${data.approval_status}`, isApproved ? 'success' : 'warning');
+  } catch (err) {
+    showToast('Request error: ' + err.message, 'danger');
+  }
+}
+
+async function handleSessionProposalExecute() {
+  if (!currentSessionId || !currentProposalId) return;
+  updateProposalStatusBox('Executing approved proposal...', false, false);
+  try {
+    const res = await fetch(`/sessions/${encodeURIComponent(currentSessionId)}/proposals/${encodeURIComponent(currentProposalId)}/execute`, {
+      method: 'POST',
+      headers: getSessionAuthHeaders(),
+      body: JSON.stringify({})
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = formatBackendAuthError(res.status, data);
+      showToast(`Execution blocked: ${msg}`, 'danger');
+      updateProposalStatusBox(`<span style="color:#fca5a5;">Execution blocked: ${escapeHtml(msg)}</span>`, false, false);
+      return;
+    }
+    const finalState = data.result ? data.result.final_state : 'unknown';
+    updateProposalStatusBox(
+      `Proposal <code>${escapeHtml(currentProposalId)}</code> executed &rarr; <strong>${escapeHtml(finalState.toUpperCase())}</strong>`,
+      false,
+      false
+    );
+    showToast(`Workflow ${finalState}`, 'success');
+  } catch (err) {
+    showToast('Execution error: ' + err.message, 'danger');
   }
 }
 
