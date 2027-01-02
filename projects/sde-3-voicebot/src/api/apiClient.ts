@@ -58,6 +58,7 @@ export interface ApiClientConfig {
 }
 
 export interface IApiClient {
+  getMockMode(): boolean;
   transcribeAudio(req: TranscribeRequest): Promise<TranscribeResponse>;
   submitContext(req: ContextRequest): Promise<ContextResponse>;
   sendChatMessage(req: ChatRequest): Promise<ChatResponse>;
@@ -65,6 +66,8 @@ export interface IApiClient {
   executeTool(req: ToolExecuteRequest): Promise<ToolExecuteResponse>;
   submitApproval(req: ApprovalRequest): Promise<ApprovalResponse>;
   getSession(sessionId: string): Promise<SessionInfoResponse>;
+  createSession(): Promise<SessionInfoResponse>;
+  closeSession(sessionId: string): Promise<void>;
   getCaptureState(sessionId: string): Promise<CaptureStateResponse>;
   pauseAudioCapture(sessionId: string): Promise<CaptureStateResponse>;
   resumeAudioCapture(sessionId: string): Promise<CaptureStateResponse>;
@@ -77,6 +80,7 @@ export interface IApiClient {
 export class MockApiClient implements IApiClient {
   private config: ApiClientConfig;
   private mockCaptureStates: Record<string, AudioCaptureIndicatorState> = {};
+  private pendingBackendSessionId: string | null = null;
 
   constructor(config: Partial<ApiClientConfig> = {}) {
     this.config = {
@@ -134,6 +138,46 @@ export class MockApiClient implements IApiClient {
     if (!req.session_id) {
       throw new ApiClientError('INVALID_REQUEST', 'Session ID is required for audio transcription', 'req-err-transcribe', 400);
     }
+    if (!this.config.mockMode && typeof fetch === 'function') {
+      if (!req.audio_data) {
+        throw new ApiClientError('INVALID_REQUEST', 'Audio data is required for live transcription', 'req-err-transcribe', 400);
+      }
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 120_000);
+      let response: Response;
+      try {
+        response = await fetch(`${this.config.baseUrl}/api/v1/voice/transcribe`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            session_id: req.session_id,
+            audio_data: req.audio_data,
+            format: req.format ?? 'webm',
+            language_code: 'en',
+          }),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          throw new ApiClientError('INTERNAL_ERROR', 'Speech transcription timed out.', `transcribe-${Date.now()}`, 504);
+        }
+        throw new ApiClientError('INTERNAL_ERROR', 'Could not reach the local transcription service.', `transcribe-${Date.now()}`, 503);
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        const message = typeof payload.detail === 'string' ? payload.detail : 'Speech transcription request failed.';
+        throw new ApiClientError(response.status === 403 ? 'PERMISSION_DENIED' : 'INTERNAL_ERROR', message, `transcribe-${Date.now()}`, response.status);
+      }
+      const payload = await response.json();
+      return {
+        request_id: payload.request_id,
+        transcript: payload.transcript,
+        confidence: payload.confidence,
+        is_final: payload.status === 'completed',
+      } as TranscribeResponse;
+    }
     await this.simulateNetwork();
     return {
       ...MOCK_TRANSCRIBE_RESPONSE,
@@ -144,6 +188,20 @@ export class MockApiClient implements IApiClient {
   public async submitContext(req: ContextRequest): Promise<ContextResponse> {
     if (!req.session_id || !req.application) {
       throw new ApiClientError('INVALID_REQUEST', 'session_id and application are mandatory', 'req-err-ctx', 400);
+    }
+    if (!this.config.mockMode && typeof fetch === 'function') {
+      const response = await fetch(`${this.config.baseUrl}/api/v1/context`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        const message = typeof payload.detail === 'string' ? payload.detail : 'Context submission failed.';
+        throw new ApiClientError(response.status === 403 ? 'PERMISSION_DENIED' : 'INTERNAL_ERROR', message, `context-${Date.now()}`, response.status);
+      }
+      const payload = await response.json();
+      return { ...payload, application: payload.application ?? req.application } as ContextResponse;
     }
     await this.simulateNetwork();
     return {
@@ -160,6 +218,19 @@ export class MockApiClient implements IApiClient {
   public async sendChatMessage(req: ChatRequest): Promise<ChatResponse> {
     if (!req.session_id || !req.message) {
       throw new ApiClientError('INVALID_REQUEST', 'session_id and message are mandatory', 'req-err-chat', 400);
+    }
+    if (!this.config.mockMode && typeof fetch === 'function') {
+      const response = await fetch(`${this.config.baseUrl}/api/v1/ai/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        const message = typeof payload.detail === 'string' ? payload.detail : 'AI request failed.';
+        throw new ApiClientError('INTERNAL_ERROR', message, `chat-${Date.now()}`, response.status);
+      }
+      return (await response.json()) as ChatResponse;
     }
     await this.simulateNetwork();
 
@@ -216,8 +287,79 @@ export class MockApiClient implements IApiClient {
     if (!sessionId) {
       throw new ApiClientError('INVALID_REQUEST', 'session_id cannot be empty', 'req-err-session', 400);
     }
+    if (!this.config.mockMode && typeof fetch === 'function') {
+      const response = await fetch(`${this.config.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}`);
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new ApiClientError(response.status === 404 ? 'NOT_FOUND' : 'INTERNAL_ERROR', 'Could not retrieve session.', `session-${Date.now()}`, response.status);
+      }
+      const status = ['expired', 'completed', 'failed'].includes(payload.state) ? 'ended' : payload.state === 'paused' ? 'paused' : 'active';
+      return { session_id: payload.session_id, status, created_at: payload.created_at, turn_count: payload.events_count ?? 0, active_application: payload.metadata?.application, duration_seconds: 0 };
+    }
     await this.simulateNetwork();
     return getMockSessionResponse(sessionId);
+  }
+
+  public async createSession(): Promise<SessionInfoResponse> {
+    if (this.config.mockMode || typeof fetch !== 'function') {
+      await this.simulateNetwork();
+      return getMockSessionResponse(`session-${Math.floor(100 + Math.random() * 900)}`);
+    }
+    if (!this.pendingBackendSessionId) {
+      const token = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      this.pendingBackendSessionId = `audio-${token}`;
+    }
+    const sessionId = this.pendingBackendSessionId;
+    let response = await fetch(`${this.config.baseUrl}/api/v1/sessions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId, metadata: { application: 'VS Code', client: 'ai-voice-copilot' } }),
+    });
+    let payload = await response.json().catch(() => ({}));
+    if (response.status === 409) {
+      response = await fetch(`${this.config.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}`);
+      payload = await response.json().catch(() => ({}));
+    }
+    if (!response.ok) {
+      throw new ApiClientError(response.status === 409 ? 'INVALID_REQUEST' : 'INTERNAL_ERROR', 'Could not create an audio session.', `session-${Date.now()}`, response.status);
+    }
+    if (payload.state === 'expired' || payload.state === 'completed' || payload.state === 'failed') {
+      this.pendingBackendSessionId = null;
+      throw new ApiClientError('NOT_FOUND', 'The backend session has expired or ended. Start a new session.', `session-${Date.now()}`, 410);
+    }
+    if (payload.state !== 'active') {
+      const activate = await fetch(`${this.config.baseUrl}/api/v1/sessions/${encodeURIComponent(payload.session_id)}/transition`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to_state: 'active', reason: 'Audio capture session started' }),
+      });
+      if (!activate.ok) {
+        const current = await fetch(`${this.config.baseUrl}/api/v1/sessions/${encodeURIComponent(payload.session_id)}`);
+        const currentPayload = await current.json().catch(() => ({}));
+        if (!current.ok || currentPayload.state !== 'active') {
+          throw new ApiClientError('INTERNAL_ERROR', 'Session was created but could not be activated.', `session-${Date.now()}`, activate.status);
+        }
+        payload = currentPayload;
+      }
+    }
+    this.pendingBackendSessionId = null;
+    return { session_id: payload.session_id, status: 'active', created_at: payload.created_at, turn_count: payload.events_count ?? 0, active_application: payload.metadata?.application, duration_seconds: 0 };
+  }
+
+  public async closeSession(sessionId: string): Promise<void> {
+    if (!sessionId || this.config.mockMode || typeof fetch !== 'function') return;
+    const current = await this.getSession(sessionId);
+    if (current.status === 'ended') return;
+    const transition = async (to_state: 'stopping' | 'completed') => fetch(`${this.config.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/transition`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to_state, reason: 'Audio session ended by user' }),
+    });
+    if (current.status === 'paused') {
+      const stopping = await transition('stopping');
+      if (!stopping.ok) throw new ApiClientError('INTERNAL_ERROR', 'Could not stop the paused backend session.', `session-${Date.now()}`, stopping.status);
+    }
+    const completed = await transition('completed');
+    if (!completed.ok) throw new ApiClientError('INTERNAL_ERROR', 'Could not complete the backend session.', `session-${Date.now()}`, completed.status);
   }
 
   public async getCaptureState(sessionId: string): Promise<CaptureStateResponse> {
@@ -275,4 +417,6 @@ export class MockApiClient implements IApiClient {
 }
 
 // Export singleton instance initialized in Mock Mode as required
-export const apiClient = new MockApiClient({ mockMode: true });
+const configuredMockMode = import.meta.env.VITE_MOCK_MODE !== 'false';
+const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+export const apiClient = new MockApiClient({ mockMode: configuredMockMode, baseUrl: configuredBaseUrl });

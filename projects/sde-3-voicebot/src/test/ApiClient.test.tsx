@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MockApiClient, ApiClientError } from '../api/apiClient';
 
 describe('MockApiClient & Contract Testing', () => {
@@ -118,5 +118,69 @@ describe('MockApiClient & Contract Testing', () => {
       expect(err.code).toBe('PERMISSION_DENIED');
       expect(err.statusCode).toBe(403);
     }
+  });
+
+  it('posts live audio with the existing voice contract when mock mode is disabled', async () => {
+    const live = new MockApiClient({ mockMode: false, baseUrl: 'http://localhost:8000' });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ request_id: 'req-live', session_id: 'session-live', status: 'completed', transcript: 'hello', confidence: 0.8 }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const response = await live.transcribeAudio({ session_id: 'session-live', audio_data: 'd2Vi', format: 'webm' });
+    expect(fetchMock).toHaveBeenCalledWith('http://localhost:8000/api/v1/voice/transcribe', expect.objectContaining({ method: 'POST', signal: expect.any(AbortSignal) }));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ session_id: 'session-live', audio_data: 'd2Vi', format: 'webm' });
+    expect(response.transcript).toBe('hello');
+    vi.unstubAllGlobals();
+  });
+
+  it('creates and activates one backend session and returns its server ID', async () => {
+    const live = new MockApiClient({ mockMode: false, baseUrl: 'http://localhost:8000' });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ session_id: 'backend-123', state: 'created', created_at: 'now', metadata: {}, events_count: 1 }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ session_id: 'backend-123', state: 'active' }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const session = await live.createSession();
+    expect(session.session_id).toBe('backend-123');
+    expect(session.status).toBe('active');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toContain('/sessions/backend-123/transition');
+    vi.unstubAllGlobals();
+  });
+
+  it('retrieves existing live sessions and rejects invalid IDs', async () => {
+    const live = new MockApiClient({ mockMode: false, baseUrl: 'http://localhost:8000' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ session_id: 'backend-123', state: 'expired', created_at: 'now' }) }));
+    await expect(live.getSession('backend-123')).resolves.toMatchObject({ session_id: 'backend-123', status: 'ended' });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 404, json: async () => ({}) });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(live.getSession('missing')).rejects.toMatchObject({ statusCode: 404, code: 'NOT_FOUND' });
+    vi.unstubAllGlobals();
+  });
+
+  it('completes an active backend session when closing it', async () => {
+    const live = new MockApiClient({ mockMode: false, baseUrl: 'http://localhost:8000' });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ session_id: 'backend-123', state: 'active', created_at: 'now' }) })
+      .mockResolvedValueOnce({ ok: true, status: 200 });
+    vi.stubGlobal('fetch', fetchMock);
+    await live.closeSession('backend-123');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toContain('/sessions/backend-123/transition');
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ to_state: 'completed' });
+    vi.unstubAllGlobals();
+  });
+
+  it('posts context through the existing ContextRequest contract in live mode', async () => {
+    const live = new MockApiClient({ mockMode: false, baseUrl: 'http://localhost:8000' });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ context_id: 'ctx-live', relevant_context: 'editor context', confidence_score: 0.9, timestamp: 'now' }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const response = await live.submitContext({ session_id: 'session-live', application: 'VS Code', user_query: 'why?' });
+    expect(fetchMock).toHaveBeenCalledWith('http://localhost:8000/api/v1/context', expect.objectContaining({ method: 'POST' }));
+    expect(response.application).toBe('VS Code');
+    vi.unstubAllGlobals();
   });
 });

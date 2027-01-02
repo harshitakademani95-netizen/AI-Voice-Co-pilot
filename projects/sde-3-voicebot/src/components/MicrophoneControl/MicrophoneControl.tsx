@@ -11,6 +11,7 @@ interface MicrophoneControlProps {
   permission: MicrophonePermissionState;
   activity: MicrophoneActivityState;
   captureState?: AudioCaptureIndicatorState;
+  captureError?: string | null;
   isMuted: boolean;
   onRequestPermission: (grantOrDeny?: boolean) => void;
   onToggleMute: () => void;
@@ -24,6 +25,7 @@ export const MicrophoneControl: React.FC<MicrophoneControlProps> = ({
   permission,
   activity,
   captureState = 'STOPPED',
+  captureError = null,
   isMuted,
   onRequestPermission,
   onToggleMute,
@@ -75,6 +77,8 @@ export const MicrophoneControl: React.FC<MicrophoneControlProps> = ({
           <span>{captureState}</span>
         </span>
       </div>
+
+      {captureError && <div className="mic-denied-box" role="alert">{captureError}</div>}
 
       {permission === 'denied' ? (
         <div className="mic-denied-box" role="alert">

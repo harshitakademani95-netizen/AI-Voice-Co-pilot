@@ -14,6 +14,7 @@ from src.core.middleware import (
 )
 from src.routes.health import router as health_router
 from src.routes.sessions import router as sessions_router
+from src.routes.voice import router as voice_router
 
 
 def create_app() -> FastAPI:
@@ -43,6 +44,10 @@ def create_app() -> FastAPI:
     # Session routes
     app.include_router(sessions_router)
     app.include_router(sessions_router, prefix=settings.api_prefix)
+
+    # Local Whisper-backed transcription route follows the existing W2 voice contract.
+    app.include_router(voice_router)
+    app.include_router(voice_router, prefix=settings.api_prefix)
 
     return app
 

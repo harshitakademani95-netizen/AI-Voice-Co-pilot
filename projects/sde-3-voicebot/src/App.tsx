@@ -8,13 +8,15 @@ import { useSession } from './hooks/useSession';
 import { useMicrophone } from './hooks/useMicrophone';
 import { TimelineEvent, ApiStandardError, MicrophonePermissionState } from './api/types';
 import { INITIAL_FIXTURE_EVENTS } from './fixtures/mockTimelineEvents';
-import { apiClient } from './api/apiClient';
+import { apiClient, MockApiClient } from './api/apiClient';
 import { AlertCircle } from 'lucide-react';
 import './App.css';
 
+const demoApiClient = new MockApiClient({ mockMode: true });
+
 export const App: React.FC = () => {
   const session = useSession('session-001');
-  const mic = useMicrophone('granted');
+  const mic = useMicrophone('prompt');
   const [events, setEvents] = useState<TimelineEvent[]>(INITIAL_FIXTURE_EVENTS);
   const [apiError, setApiError] = useState<string | null>(null);
 
@@ -27,7 +29,7 @@ export const App: React.FC = () => {
       await new Promise((r) => setTimeout(r, 600));
 
       mic.setProcessing();
-      const transcribed = await apiClient.transcribeAudio({
+      const transcribed = await demoApiClient.transcribeAudio({
         session_id: session.sessionId,
         format: 'pcm',
       });
@@ -47,7 +49,7 @@ export const App: React.FC = () => {
       };
 
       // 2. Fetch context
-      const contextRes = await apiClient.submitContext({
+      const contextRes = await demoApiClient.submitContext({
         session_id: session.sessionId,
         application: session.activeApp,
         user_query: transcribed.transcript,
@@ -66,7 +68,7 @@ export const App: React.FC = () => {
       };
 
       // 3. AI chat reasoning
-      const chatRes = await apiClient.sendChatMessage({
+      const chatRes = await demoApiClient.sendChatMessage({
         session_id: session.sessionId,
         message: transcribed.transcript,
         context_id: contextRes.context_id,
@@ -94,14 +96,73 @@ export const App: React.FC = () => {
       setEvents((prev) => [...prev, userEvt, contextEvt, aiEvt, ttsEvt]);
       session.incrementTurn();
 
-      // 4. Voice response state
-      mic.setSpeaking();
-      setTimeout(() => {
-        mic.setIdle();
-      }, 3500);
+      // Use browser speech output when available so the interrupt control cancels playback.
+      if (typeof window !== 'undefined' && window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined') {
+        mic.setSpeaking();
+        const utterance = new SpeechSynthesisUtterance(chatRes.response);
+        utterance.onend = () => mic.setIdle();
+        utterance.onerror = () => mic.setIdle();
+        window.speechSynthesis.speak(utterance);
+      } else {
+        mic.setSpeaking();
+        setTimeout(() => mic.setIdle(), 3500);
+      }
     } catch (err: any) {
       mic.setIdle();
       setApiError(err?.message || 'Error occurred during voice simulation.');
+    }
+  };
+
+  const handleStopMicrophone = async () => {
+    try {
+      const audio = await mic.stopListening();
+      if (!audio) return;
+      mic.setProcessing();
+      const bytes = new Uint8Array(await audio.arrayBuffer());
+      let binary = '';
+      const stride = 0x8000;
+      for (let offset = 0; offset < bytes.length; offset += stride) {
+        binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + stride, bytes.length)));
+      }
+      const liveSessionId = await session.ensureSession();
+      const transcribed = await apiClient.transcribeAudio({
+        session_id: liveSessionId,
+        format: 'webm',
+        audio_data: btoa(binary),
+      });
+      if (!transcribed.transcript.trim()) throw new Error('No speech was recognized. Try again closer to the microphone.');
+
+      const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      setEvents((prev) => [...prev, {
+        id: `evt-${Date.now()}-user`, timestamp: now, type: 'user_voice', actor: 'user',
+        title: 'User Voice Input', content: transcribed.transcript,
+        metadata: { confidence: transcribed.confidence },
+      }]);
+      mic.setIdle();
+      // The Context Engine route is a separately owned dependency. Do not silently use mock context in live mode.
+      const contextRes = await apiClient.submitContext({
+        session_id: liveSessionId,
+        application: session.activeApp,
+        user_query: transcribed.transcript,
+      });
+      const chatRes = await apiClient.sendChatMessage({
+        session_id: liveSessionId, message: transcribed.transcript, context_id: contextRes.context_id,
+      });
+      setEvents((prev) => [...prev,
+        { id: `evt-${Date.now()}-ctx`, timestamp: now, type: 'system_context', actor: 'context_engine', title: `Context Captured: ${contextRes.application}`, content: contextRes.relevant_context },
+        { id: `evt-${Date.now()}-answer`, timestamp: now, type: 'ai_response', actor: 'assistant', title: 'Co-Pilot Answer', content: chatRes.response },
+      ]);
+      session.incrementTurn();
+      if (typeof window !== 'undefined' && window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined') {
+        mic.setSpeaking();
+        const utterance = new SpeechSynthesisUtterance(chatRes.response);
+        utterance.onend = () => mic.setIdle();
+        utterance.onerror = () => mic.setIdle();
+        window.speechSynthesis.speak(utterance);
+      } else mic.setIdle();
+    } catch (err: any) {
+      mic.setIdle();
+      setApiError(err?.message || 'Microphone request failed.');
     }
   };
 
@@ -151,10 +212,16 @@ export const App: React.FC = () => {
   };
 
   const handleSimulateVoiceSpeaking = () => {
-    mic.setSpeaking();
-    setTimeout(() => {
-      mic.setIdle();
-    }, 3000);
+    if (typeof window !== 'undefined' && window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined') {
+      mic.setSpeaking();
+      const utterance = new SpeechSynthesisUtterance('The voice response is playing.');
+      utterance.onend = () => mic.setIdle();
+      utterance.onerror = () => mic.setIdle();
+      window.speechSynthesis.speak(utterance);
+    } else {
+      mic.setSpeaking();
+      setTimeout(() => mic.setIdle(), 3000);
+    }
   };
 
   return (
@@ -188,7 +255,7 @@ export const App: React.FC = () => {
             onReset={session.resetSession}
           />
 
-          <div
+          {apiClient.getMockMode() && <div
             className="demo-mic-perm-container"
             style={{
               background: 'var(--bg-surface)',
@@ -229,22 +296,21 @@ export const App: React.FC = () => {
               <option value="granted">granted</option>
               <option value="denied">denied</option>
             </select>
-          </div>
+          </div>}
 
           <MicrophoneControl
             permission={mic.permission}
             activity={mic.activity}
             captureState={mic.captureState}
+            captureError={mic.captureError}
             isMuted={mic.isMuted}
             onRequestPermission={(grant) => mic.requestPermission(grant)}
             onToggleMute={mic.toggleMute}
             onStartListening={() => {
-              mic.startListening();
-              void mic.syncCaptureState(session.sessionId);
+              void session.ensureSession().then((sessionId) => mic.startListening().then(() => mic.syncCaptureState(sessionId))).catch((err) => setApiError(err.message));
             }}
             onStopListening={() => {
-              mic.stopListening();
-              void mic.syncCaptureState(session.sessionId);
+              void handleStopMicrophone();
             }}
             onInterruptAi={mic.interruptAi}
             onTestVoiceInput={handleSimulateVoiceInput}
